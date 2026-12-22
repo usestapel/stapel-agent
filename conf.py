@@ -163,6 +163,9 @@ agent_settings = AppSettings(
         "ANTHROPIC_AUTH_TOKEN": "",
         # Anthropic-compatible endpoint (a proxy); empty = the SDK default.
         "ANTHROPIC_BASE_URL": "",
+        # Seconds a resolved family alias (haiku/sonnet/opus -> newest
+        # model id from GET /v1/models) is cached.
+        "ANTHROPIC_MODEL_ALIAS_TTL": 86400,
         # Any OpenAI-compatible /chat/completions endpoint
         # (OpenAI, DeepSeek, MiMo, GLM, Kimi, ...).
         "OPENAI_COMPAT_BASE_URL": "",

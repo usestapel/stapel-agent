@@ -12,6 +12,10 @@ clear ProviderError on first use, never at import.
 """
 from __future__ import annotations
 
+import logging
+
+from django.core.cache import cache
+
 from ..conf import agent_settings
 from .base import (
     LlmProvider,
@@ -20,6 +24,60 @@ from .base import (
     RetryableProviderError,
     status_error,
 )
+
+
+logger = logging.getLogger(__name__)
+
+#: Family aliases a model name may use instead of an exact id; each resolves
+#: to the newest model of that family the endpoint lists. The value is the
+#: last-known id, used when the list is unreachable or has no such family.
+FAMILY_FALLBACKS = {
+    "haiku": "claude-haiku-5-5",
+    "sonnet": "claude-sonnet-5-5",
+    "opus": "claude-opus-5-5",
+}
+#: A failed lookup is remembered this long (seconds) so an unreachable or
+#: rate-limited endpoint is not asked again on every call.
+_FAILURE_TTL = 600
+
+
+def _family(model: str) -> str | None:
+    name = (model or "").strip().lower()
+    if name.startswith("claude-"):
+        name = name[len("claude-"):]
+    return name if name in FAMILY_FALLBACKS else None
+
+
+def resolve_model(client, model: str, base_url: str = "") -> str:
+    """Map a family alias (``haiku``, ``claude-sonnet`` …) to the newest
+    model of that family; any other name passes through unchanged.
+
+    Never raises: a models-list failure yields the built-in last-known id.
+    """
+    family = _family(model)
+    if family is None:
+        return model
+    key = f"stapel_agent:anthropic_family:{family}:{base_url}"
+    hit = cache.get(key)
+    if hit:
+        return hit
+    ttl = int(agent_settings.ANTHROPIC_MODEL_ALIAS_TTL)
+    resolved, found = FAMILY_FALLBACKS[family], False
+    try:
+        best = None
+        for item in client.models.list(limit=1000):
+            mid = getattr(item, "id", "") or ""
+            if not mid.startswith(f"claude-{family}"):
+                continue
+            rank = (str(getattr(item, "created_at", "") or ""), mid)
+            if best is None or rank > best[0]:
+                best = (rank, mid)
+        if best:
+            resolved, found = best[1], True
+    except Exception as exc:  # non-fatal: the list is a convenience
+        logger.warning("anthropic models list failed (%s); using %s", exc, resolved)
+    cache.set(key, resolved, ttl if found else _FAILURE_TTL)
+    return resolved
 
 
 class AnthropicProvider(LlmProvider):
@@ -71,6 +129,7 @@ class AnthropicProvider(LlmProvider):
             ) from exc
 
         client = anthropic.Anthropic(**_client_kwargs(api_key, auth_token))
+        model = resolve_model(client, model, agent_settings.ANTHROPIC_BASE_URL)
         if images:
             # Vision: image content blocks first, the text prompt last —
             # the Anthropic-recommended ordering.

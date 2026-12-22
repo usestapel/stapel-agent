@@ -3,6 +3,16 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.42.0] — 2026-12-22
+
+- **Model family aliases in the `anthropic` provider.** A model named `haiku`,
+  `sonnet` or `opus` (or `claude-haiku` …) resolves to the newest model of that
+  family from `GET /v1/models` (same client and auth, OAuth mode included),
+  ranked by `created_at`, cached `ANTHROPIC_MODEL_ALIAS_TTL` seconds (default
+  24h). An unreachable, rate-limited or empty list is non-fatal: the built-in
+  last-known id is used and the lookup retried after 10 minutes. Exact ids pass
+  through unchanged.
+
 ## [0.41.0] — 2026-12-22
 
 - **Subscription OAuth token for the `anthropic` provider.** New settings

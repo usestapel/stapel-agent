@@ -351,6 +351,64 @@ class TestAnthropic:
         assert "base_url" not in captured["ctor"]
         assert "output_config" in captured["create_kwargs"]
 
+    def _alias_sdk(self, monkeypatch, listing):
+        captured = self._fake_sdk(monkeypatch)
+        sdk = sys.modules["anthropic"]
+        orig = sdk.Anthropic
+
+        class Models:
+            calls = 0
+
+            def list(self, **kw):
+                Models.calls += 1
+                if isinstance(listing, Exception):
+                    raise listing
+                return [types.SimpleNamespace(id=i, created_at=c) for i, c in listing]
+
+        class WithModels(orig):
+            def __init__(self, **kw):
+                super().__init__(**kw)
+                self.models = Models()
+
+        sdk.Anthropic = WithModels
+        captured["models"] = Models
+        return captured
+
+    def test_family_alias_picks_newest_and_is_cached(self, settings, monkeypatch):
+        from django.core.cache import cache
+        cache.clear()
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._alias_sdk(monkeypatch, [
+            ("claude-haiku-4-5-20251001", "2025-10-01"),
+            ("claude-haiku-5-5", "2026-11-01"),
+            ("claude-sonnet-5-5", "2026-12-01"),
+        ])
+        AnthropicProvider().complete(prompt="p", model="haiku")
+        assert captured["create_kwargs"]["model"] == "claude-haiku-5-5"
+        AnthropicProvider().complete(prompt="p", model="claude-haiku")
+        assert captured["models"].calls == 1
+
+    def test_exact_id_passes_through_without_listing(self, settings, monkeypatch):
+        from django.core.cache import cache
+        cache.clear()
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._alias_sdk(monkeypatch, [])
+        AnthropicProvider().complete(prompt="p", model="claude-sonnet-5")
+        assert captured["create_kwargs"]["model"] == "claude-sonnet-5"
+        assert captured["models"].calls == 0
+
+    def test_failed_listing_falls_back_and_is_not_retried(
+        self, settings, monkeypatch
+    ):
+        from django.core.cache import cache
+        cache.clear()
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._alias_sdk(monkeypatch, RuntimeError("rate_limit_error"))
+        AnthropicProvider().complete(prompt="p", model="opus")
+        assert captured["create_kwargs"]["model"] == "claude-opus-5-5"
+        AnthropicProvider().complete(prompt="p", model="opus")
+        assert captured["models"].calls == 1
+
     def test_missing_package_is_clear_error(self, settings, monkeypatch):
         settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
         monkeypatch.setitem(sys.modules, "anthropic", None)

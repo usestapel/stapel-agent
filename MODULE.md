@@ -52,6 +52,7 @@ same name → environment variable → default. All keys are read **lazily at ca
 | `ANTHROPIC_API_KEY` | `""` | Anthropic SDK key (read lazily per call). |
 | `ANTHROPIC_AUTH_TOKEN` | `""` | Claude subscription OAuth token (`sk-ant-oat01-…`): Bearer + `anthropic-beta: oauth-2025-04-20`; wins over the API key. |
 | `ANTHROPIC_BASE_URL` | `""` | Anthropic-compatible endpoint (proxy); empty = SDK default. |
+| `ANTHROPIC_MODEL_ALIAS_TTL` | `86400` | Seconds a family alias (`haiku`/`sonnet`/`opus` as a model name) stays resolved to the newest `/v1/models` entry of that family; list failure falls back to a built-in id, retried after 10 min. Exact ids pass through. |
 | `OPENAI_COMPAT_BASE_URL` / `OPENAI_COMPAT_API_KEY` | `""` | OpenAI-compatible endpoint + bearer token (OpenAI, DeepSeek, MiMo, GLM, Kimi). |
 | `OPENAI_COMPAT_MODELS` | `{}` | Per-size model names for openai-compat; missing sizes fall back to `MODELS[size]`. |
 | `CLI_BINARY` / `CLI_TIMEOUT` | `"claude"` / `120` | Claude Code CLI binary and the provider timeout (seconds). |

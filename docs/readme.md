@@ -102,6 +102,7 @@ retry on another provider.
 | `ANTHROPIC_API_KEY` | `""` | Key for the Anthropic SDK provider (read lazily) |
 | `ANTHROPIC_AUTH_TOKEN` | `""` | Subscription OAuth token (`sk-ant-oat01-…`) instead of a key; wins over it |
 | `ANTHROPIC_BASE_URL` | `""` | Anthropic-compatible endpoint (proxy) |
+| `ANTHROPIC_MODEL_ALIAS_TTL` | `86400` | Cache seconds for family aliases: a model named `haiku`/`sonnet`/`opus` resolves to the newest of that family via `/v1/models` |
 | `OPENAI_COMPAT_BASE_URL` | `""` | Base URL of any OpenAI-compatible endpoint |
 | `OPENAI_COMPAT_API_KEY` | `""` | Bearer token for that endpoint |
 | `OPENAI_COMPAT_MODELS` | `{}` | Optional size → model map for openai-compat (missing sizes fall back to `MODELS`) |
