@@ -83,6 +83,14 @@ class PromptLog(models.Model):
     below by ``StapelModelAdmin`` reading this declaration).
     """
 
+    CDN_EXEMPT_FIELDS = {
+        "prompt": "caller's input copied into the call log; the source entity holds the claim",
+        "system_prompt": "caller's instructions copied into the call log; the source entity holds the claim",
+        "response": "model output logged after it went to the caller; whoever keeps it holds the claim",
+        "error_message": "provider error that may quote the input; the source entity holds the claim",
+        "metadata": "caller's tags and call facts; the source entity holds the claim",
+    }
+
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     source = models.CharField(
         max_length=32, choices=PromptSource.choices, db_index=True
@@ -180,6 +188,10 @@ class AnalysisJob(models.Model):
     need no JSON traversal.
     """
 
+    CDN_EXEMPT_FIELDS = {
+        "document": "snapshot derived from the analysed entity; that entity holds the claim",
+    }
+
     key = models.CharField(max_length=200, primary_key=True)
     fingerprint = models.CharField(max_length=200, blank=True, default="", db_index=True)
     status = models.CharField(max_length=16, blank=True, default="", db_index=True)
@@ -219,6 +231,10 @@ class ProviderCheckpoint(models.Model):
     columns are here for erasure and for "whose spend did this save",
     never for the lookup (scope is already inside the key).
     """
+
+    CDN_EXEMPT_FIELDS = {
+        "value": "short-lived copy of a provider result; the caller holds the claim",
+    }
 
     key = models.CharField(max_length=64, primary_key=True)
     surface = models.CharField(max_length=32, db_index=True)

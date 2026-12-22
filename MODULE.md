@@ -780,6 +780,14 @@ lazily from `agent_settings`/Django settings/env at call time (see "Settings"
 above) — none is ever persisted to a model field, so there is no credential
 carrier to mask.
 
+### CDN refs (`cdn_claims_audit`)
+
+No model here owns media. Prompts, responses, job documents and checkpoints
+may quote CDN refs; they are copies, declared in `CDN_EXEMPT_FIELDS`, and the
+entity they came from holds the claim. A new text/JSON column needs the same
+decision (exempt, or a `CdnRef*` claim) —
+`tests/test_cdn_claims_exemptions.py` fails until it has one.
+
 ## Anti-patterns
 
 - **Don't put subscription/tp keys here — PAYG only.** Per the design doc
