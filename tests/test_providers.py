@@ -288,11 +288,68 @@ class TestClaudeCodeCLI:
 
 
 class TestAnthropic:
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, monkeypatch):
+        for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
+            monkeypatch.delenv(name, raising=False)
+
     def test_missing_key_is_clear_error(self, settings, monkeypatch):
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": ""}
         with pytest.raises(ProviderError, match="API key not configured"):
             AnthropicProvider().complete(prompt="p", model="m")
+
+    def test_empty_key_and_token_are_refused(self, settings, monkeypatch):
+        monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        settings.STAPEL_AGENT = {
+            "ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": "",
+        }
+        assert AnthropicProvider.configuration_error() is not None
+        with pytest.raises(ProviderError, match="not configured"):
+            AnthropicProvider().complete(prompt="p", model="m")
+
+    def test_api_key_path_is_unchanged(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        AnthropicProvider().complete(prompt="p", model="m")
+        assert captured["ctor"] == {"api_key": "sk-ant-test"}
+
+    def test_auth_token_builds_bearer_client_with_oauth_beta(
+        self, settings, monkeypatch
+    ):
+        settings.STAPEL_AGENT = {
+            "ANTHROPIC_AUTH_TOKEN": "sk-ant-oat01-x",
+            "ANTHROPIC_BASE_URL": "https://proxy.example/anthropic",
+        }
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        assert AnthropicProvider.configuration_error() is None
+        captured = self._fake_sdk(monkeypatch)
+        AnthropicProvider().complete(prompt="p", model="m")
+        assert captured["ctor"] == {
+            "auth_token": "sk-ant-oat01-x",
+            "base_url": "https://proxy.example/anthropic",
+            "default_headers": {"anthropic-beta": "oauth-2025-04-20"},
+        }
+
+    def test_token_wins_and_vision_uses_the_same_client(
+        self, settings, monkeypatch
+    ):
+        from stapel_agent.images.base import ImageRef
+        settings.STAPEL_AGENT = {
+            "ANTHROPIC_API_KEY": "sk-ant-test",
+            "ANTHROPIC_AUTH_TOKEN": "sk-ant-oat01-x",
+        }
+        captured = self._fake_sdk(monkeypatch)
+        AnthropicProvider().complete(
+            prompt="p", model="m",
+            images=[ImageRef(url="https://x/y.png")],
+            schema={"type": "object"},
+        )
+        assert captured["ctor"]["auth_token"] == "sk-ant-oat01-x"
+        assert "api_key" not in captured["ctor"]
+        assert "base_url" not in captured["ctor"]
+        assert "output_config" in captured["create_kwargs"]
 
     def test_missing_package_is_clear_error(self, settings, monkeypatch):
         settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
@@ -319,8 +376,9 @@ class TestAnthropic:
                 return types.SimpleNamespace(content=[block], usage=usage)
 
         class FakeAnthropic:
-            def __init__(self, api_key):
-                captured["api_key"] = api_key
+            def __init__(self, **kwargs):
+                captured["ctor"] = kwargs
+                captured["api_key"] = kwargs.get("api_key")
                 self.messages = FakeMessages()
 
         fake.Anthropic = FakeAnthropic

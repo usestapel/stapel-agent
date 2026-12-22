@@ -24,13 +24,13 @@ pip install stapel-agent
 
 | Fact | Value |
 |---|---|
-| Version | `0.40.1` |
+| Version | `0.41.0` |
 | Python | `>=3.11` (3.11, 3.12, 3.13, 3.14) |
 | HTTP operations | 8 |
 | Config axes | 4 |
 | Usage surface | 5 |
 | Extension points | 4 |
-| Error codes | 53 |
+| Error codes | 54 |
 | Fleet dependencies | [`stapel-core`](https://github.com/usestapel/stapel-core) |
 
 ## Documentation
@@ -139,6 +139,8 @@ retry on another provider.
 | `PROVIDERS` | `{}` | Overlay **merged over** the built-in registry (anthropic / openai-compat / claude-code) — add/override entries, `None` removes one; resolved lazily per request |
 | `DEFAULT_PROVIDER` | `"anthropic"` | Provider used when a request names none |
 | `ANTHROPIC_API_KEY` | `""` | Key for the Anthropic SDK provider (read lazily) |
+| `ANTHROPIC_AUTH_TOKEN` | `""` | Subscription OAuth token (`sk-ant-oat01-…`) instead of a key; wins over it |
+| `ANTHROPIC_BASE_URL` | `""` | Anthropic-compatible endpoint (proxy) |
 | `OPENAI_COMPAT_BASE_URL` | `""` | Base URL of any OpenAI-compatible endpoint |
 | `OPENAI_COMPAT_API_KEY` | `""` | Bearer token for that endpoint |
 | `OPENAI_COMPAT_MODELS` | `{}` | Optional size → model map for openai-compat (missing sizes fall back to `MODELS`) |
@@ -178,7 +180,7 @@ retry on another provider.
 
 | Name | Class | Backend | Needs |
 |---|---|---|---|
-| `anthropic` (default) | `providers.anthropic.AnthropicProvider` | Anthropic SDK | `anthropic` extra + `ANTHROPIC_API_KEY` |
+| `anthropic` (default) | `providers.anthropic.AnthropicProvider` | Anthropic SDK | `anthropic` extra + `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` |
 | `openai-compat` | `providers.openai_compat.OpenAICompatProvider` | Any `/chat/completions` dialect: OpenAI, DeepSeek, MiMo, GLM, Kimi | `OPENAI_COMPAT_BASE_URL` (+ key) |
 | `claude-code` | `providers.claude_cli.ClaudeCodeCLIProvider` | Spawns `claude -p ... --output-format json` | The CLI in the host image |
 

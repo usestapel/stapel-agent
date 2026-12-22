@@ -24,6 +24,8 @@ consuming project.
 | PROVIDERS | env | overlay merged OVER the built-in provider registry (dotted paths); None/"" removes a name. | no | {} |
 | DEFAULT_PROVIDER | env | provider used when a request names none. | no | anthropic |
 | ANTHROPIC_API_KEY | vault | Anthropic SDK key (read lazily at call time). | no | (empty) |
+| ANTHROPIC_AUTH_TOKEN | vault | Claude subscription OAuth token (`sk-ant-oat01-…`), sent as Bearer + `anthropic-beta: oauth-2025-04-20`; wins over ANTHROPIC_API_KEY. | no | (empty) |
+| ANTHROPIC_BASE_URL | env | Anthropic-compatible endpoint (proxy); empty = SDK default. | no | (empty) |
 | OPENAI_COMPAT_BASE_URL | env | any OpenAI-compatible /chat/completions endpoint. | no | (empty) |
 | OPENAI_COMPAT_API_KEY | vault | key for the OpenAI-compatible endpoint. | no | (empty) |
 | OPENAI_COMPAT_MODELS | env | size→model-name map for the openai-compat provider. | no | {} |

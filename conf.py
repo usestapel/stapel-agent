@@ -158,6 +158,11 @@ agent_settings = AppSettings(
         "PROVIDER_ALERT_INTERVAL_SECONDS": 3600,
         # Anthropic SDK (read lazily at call time, never frozen at import).
         "ANTHROPIC_API_KEY": "",
+        # A Claude subscription OAuth token (sk-ant-oat01-...), sent as a
+        # Bearer with the oauth beta header. Wins over ANTHROPIC_API_KEY.
+        "ANTHROPIC_AUTH_TOKEN": "",
+        # Anthropic-compatible endpoint (a proxy); empty = the SDK default.
+        "ANTHROPIC_BASE_URL": "",
         # Any OpenAI-compatible /chat/completions endpoint
         # (OpenAI, DeepSeek, MiMo, GLM, Kimi, ...).
         "OPENAI_COMPAT_BASE_URL": "",

@@ -1,8 +1,13 @@
 """Anthropic SDK provider (the default).
 
 Requires the optional ``anthropic`` extra (``pip install
-stapel-agent[anthropic]``) and ``STAPEL_AGENT["ANTHROPIC_API_KEY"]``.
-Both are read lazily at call time — an unconfigured host fails with a
+stapel-agent[anthropic]``) and one credential: ``ANTHROPIC_API_KEY`` (sent as
+``x-api-key``) or ``ANTHROPIC_AUTH_TOKEN`` (a Claude subscription OAuth token
+``sk-ant-oat01-…``, sent as ``Authorization: Bearer`` with the
+``anthropic-beta: oauth-2025-04-20`` header — what an Anthropic-compatible
+proxy in front of a subscription expects). ``ANTHROPIC_BASE_URL`` points the
+client at such a proxy. The token wins when both are set.
+Everything is read lazily at call time — an unconfigured host fails with a
 clear ProviderError on first use, never at import.
 """
 from __future__ import annotations
@@ -26,10 +31,11 @@ class AnthropicProvider(LlmProvider):
     @classmethod
     def configuration_error(cls) -> str | None:
         # Same two conditions complete() raises on, asked ahead of time.
-        if not agent_settings.ANTHROPIC_API_KEY:
+        if not (agent_settings.ANTHROPIC_API_KEY or agent_settings.ANTHROPIC_AUTH_TOKEN):
             return (
                 "ANTHROPIC_API_KEY is empty — set "
-                "STAPEL_AGENT['ANTHROPIC_API_KEY'] (or the env var)"
+                "STAPEL_AGENT['ANTHROPIC_API_KEY'] (or the env var), "
+                "or ANTHROPIC_AUTH_TOKEN for a subscription OAuth token"
             )
         try:
             import anthropic  # noqa: F401
@@ -48,11 +54,13 @@ class AnthropicProvider(LlmProvider):
         schema: dict | None = None,
     ) -> ProviderResult:
         api_key = agent_settings.ANTHROPIC_API_KEY
-        if not api_key:
+        auth_token = agent_settings.ANTHROPIC_AUTH_TOKEN
+        if not (api_key or auth_token):
             raise ProviderError(
                 "Anthropic API key not configured — set "
                 "STAPEL_AGENT['ANTHROPIC_API_KEY'] (or the ANTHROPIC_API_KEY "
-                "env var) or pick another provider"
+                "env var), or ANTHROPIC_AUTH_TOKEN for a subscription OAuth "
+                "token, or pick another provider"
             )
         try:
             import anthropic
@@ -62,7 +70,7 @@ class AnthropicProvider(LlmProvider):
                 "pip install stapel-agent[anthropic]"
             ) from exc
 
-        client = anthropic.Anthropic(api_key=api_key)
+        client = anthropic.Anthropic(**_client_kwargs(api_key, auth_token))
         if images:
             # Vision: image content blocks first, the text prompt last —
             # the Anthropic-recommended ordering.
@@ -116,6 +124,26 @@ class AnthropicProvider(LlmProvider):
             cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
             cache_write_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
         )
+
+
+#: Header that makes the API accept a subscription OAuth bearer token.
+OAUTH_BETA = "oauth-2025-04-20"
+
+
+def _client_kwargs(api_key: str, auth_token: str) -> dict:
+    """Constructor kwargs for the one client every path (text, vision,
+    schema) goes through."""
+    if auth_token:
+        kwargs: dict = {
+            "auth_token": auth_token,
+            "default_headers": {"anthropic-beta": OAUTH_BETA},
+        }
+    else:
+        kwargs = {"api_key": api_key}
+    base_url = agent_settings.ANTHROPIC_BASE_URL
+    if base_url:
+        kwargs["base_url"] = base_url
+    return kwargs
 
 
 def _image_block(img) -> dict:

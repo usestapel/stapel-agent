@@ -3,6 +3,18 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.41.0] — 2026-12-22
+
+- **Subscription OAuth token for the `anthropic` provider.** New settings
+  `ANTHROPIC_AUTH_TOKEN` (secret, env-fed) and `ANTHROPIC_BASE_URL`. With a
+  token set the client is built as `Anthropic(auth_token=…, base_url=…,
+  default_headers={"anthropic-beta": "oauth-2025-04-20"})` — `Authorization:
+  Bearer` instead of `x-api-key`, which an Anthropic-compatible proxy in front
+  of a Claude subscription requires. Text, vision and schema calls share the
+  one client. The token wins over `ANTHROPIC_API_KEY`;
+  `configuration_error()` and the empty-credential refusal accept either. The
+  API-key path is unchanged.
+
 ## [0.40.1] — 2026-11-20
 
 - **ru and es error catalogues.** `translations/errors.{ru,es}.json` (+ the

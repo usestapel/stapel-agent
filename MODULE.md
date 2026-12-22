@@ -50,6 +50,8 @@ same name → environment variable → default. All keys are read **lazily at ca
 | `PROVIDERS` | `{}` | Overlay **merged over** `providers.BUILTIN_PROVIDERS` — see "LLM providers" below. Resolved lazily per request via `import_string` in `services.get_provider` (not `import_strings` — an unknown/broken entry degrades to `status: "failure"`, never an import-time crash). |
 | `DEFAULT_PROVIDER` | `"anthropic"` | Provider used when the request names none. |
 | `ANTHROPIC_API_KEY` | `""` | Anthropic SDK key (read lazily per call). |
+| `ANTHROPIC_AUTH_TOKEN` | `""` | Claude subscription OAuth token (`sk-ant-oat01-…`): Bearer + `anthropic-beta: oauth-2025-04-20`; wins over the API key. |
+| `ANTHROPIC_BASE_URL` | `""` | Anthropic-compatible endpoint (proxy); empty = SDK default. |
 | `OPENAI_COMPAT_BASE_URL` / `OPENAI_COMPAT_API_KEY` | `""` | OpenAI-compatible endpoint + bearer token (OpenAI, DeepSeek, MiMo, GLM, Kimi). |
 | `OPENAI_COMPAT_MODELS` | `{}` | Per-size model names for openai-compat; missing sizes fall back to `MODELS[size]`. |
 | `CLI_BINARY` / `CLI_TIMEOUT` | `"claude"` / `120` | Claude Code CLI binary and the provider timeout (seconds). |
