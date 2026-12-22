@@ -136,6 +136,59 @@ class TestAnthropicWireFormat:
             "format": {"type": "json_schema", "schema": SCHEMA}
         }
 
+    def test_every_object_node_is_closed_and_constraints_dropped(
+        self, configured, monkeypatch
+    ):
+        """The endpoint rejects an object without additionalProperties:false
+        and numeric/string constraint keywords (a listing-draft shape:
+        optional nested object, list of submodels, bounded float)."""
+        from typing import Optional
+
+        from pydantic import Field
+
+        from stapel_agent.providers.anthropic import AnthropicProvider
+
+        class Item(BaseModel):
+            name: str = Field(min_length=1)
+            value: str
+
+        class Obs(BaseModel):
+            color: Optional[str] = None
+            defects: list[str] = Field(default_factory=list, max_length=5)
+
+        class Draft(BaseModel):
+            confidence: float = Field(ge=0, le=1)
+            attributes: list[Item] = Field(default_factory=list)
+            observations: Obs = Field(default_factory=Obs)
+
+        raw = Draft.model_json_schema()
+        captured = self._capture(monkeypatch)
+        AnthropicProvider().complete(prompt="p", model="m", schema=raw)
+        sent = captured["output_config"]["format"]["schema"]
+
+        objects, banned = [], []
+
+        def walk(node):
+            if isinstance(node, list):
+                for n in node:
+                    walk(n)
+            elif isinstance(node, dict):
+                if node.get("type") == "object" or "properties" in node:
+                    objects.append(node)
+                banned.extend(
+                    k for k in ("minimum", "maximum", "minLength", "maxItems",
+                                "default") if k in node
+                )
+                for v in node.values():
+                    walk(v)
+
+        walk(sent)
+        assert len(objects) == 3  # Draft + Item + Obs
+        assert all(o["additionalProperties"] is False for o in objects)
+        assert banned == []
+        assert "additionalProperties" not in raw["properties"]  # caller's untouched
+        assert "minimum" in str(raw)
+
     def test_no_output_config_without_a_schema(self, configured, monkeypatch):
         from stapel_agent.providers.anthropic import AnthropicProvider
 

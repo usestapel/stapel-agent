@@ -149,8 +149,16 @@ class AnthropicProvider(LlmProvider):
             # schema forbids. `output_config.format` is the current
             # parameter — the older top-level `output_format` is
             # deprecated API-wide.
+            #
+            # The endpoint refuses an object without an explicit
+            # `additionalProperties: false` (pydantic omits it unless the
+            # model forbids extras), and the numeric/string constraint
+            # keywords; core's strict-subset transform fixes both. The
+            # response is still validated against the caller's real model.
+            from stapel_core.schema_strict import to_strict_subset
+
             kwargs["output_config"] = {
-                "format": {"type": "json_schema", "schema": schema}
+                "format": {"type": "json_schema", "schema": to_strict_subset(schema)}
             }
         try:
             message = client.messages.create(**kwargs)

@@ -3,6 +3,17 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.42.1] — 2026-12-23
+
+- **Structured output on the `anthropic` provider no longer 400s.** The caller's
+  raw pydantic schema went out as `output_config.format.schema`, and the API
+  refuses an object without `additionalProperties: false`
+  (`output_config.format.schema: For 'object' type, 'additionalProperties'
+  must be explicitly set to false`). The schema now passes through core's
+  `to_strict_subset` first (every object closed, unsupported constraint
+  keywords dropped; the answer is still validated against the caller's real
+  model), as the openai-compatible provider already did.
+
 ## [0.42.0] — 2026-12-22
 
 - **Model family aliases in the `anthropic` provider.** A model named `haiku`,
