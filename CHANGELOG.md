@@ -3,7 +3,7 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.42.2] — 2026-12-23
 
 - **`cdn_claims_audit` no longer fails on this app's tables.** `PromptLog`
   (`prompt`, `system_prompt`, `response`, `error_message`, `metadata`),
