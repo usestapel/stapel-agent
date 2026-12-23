@@ -3,6 +3,15 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+- **`cdn_claims_audit` no longer fails on this app's tables.** `PromptLog`
+  (`prompt`, `system_prompt`, `response`, `error_message`, `metadata`),
+  `AnalysisJob.document` and `ProviderCheckpoint.value` hold copies of CDN
+  refs, not ownership, and are now declared in `CDN_EXEMPT_FIELDS`. No schema
+  or contract change; a `stapel-core` without CDN claims ignores the
+  attribute.
+
 ## [0.42.1] — 2026-12-23
 
 - **Structured output on the `anthropic` provider no longer 400s.** The caller's
