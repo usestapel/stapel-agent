@@ -77,6 +77,14 @@
       "type": "string",
       "description": "The caller's name for THIS ATTEMPT at a job — a task id, a stage id. Given, the provider's answer is checkpointed under it and a retry of the same attempt is served from the checkpoint at cost 0 instead of being generated again. Omitted (the default), every call reaches the provider: a completion is sampled, and two deliberate asks must be allowed to differ."
     },
+    "thinking": {
+      "type": "string",
+      "enum": [
+        "disabled",
+        "adaptive"
+      ],
+      "description": "Steer a reasoning model's hidden thinking budget. ``disabled`` pins it off (the model answers inside ``max_tokens`` with no thinking); ``adaptive`` lets the model draw from the ``max_tokens`` budget as it needs — the API default on models that think by default. Omitted leaves the field off the wire entirely; a backend without ``supports_thinking`` ignores the value with a logged warning (as unsupported ``max_tokens`` is). The checkpoint key covers it, so two calls that differ only here get two answers."
+    },
     "user_id": {
       "type": "string",
       "description": "Who this call is for — recorded on the PromptLog row so per-user cost is answerable. Opaque to this package: any id shape the host uses. Optional; omitting it leaves the row unattributed, never rejected."

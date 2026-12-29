@@ -477,6 +477,87 @@ class TestAnthropic:
         with pytest.raises(ProviderError, match="rate limited"):
             AnthropicProvider().complete(prompt="p", model="m")
 
+    def test_thinking_disabled_goes_on_the_wire(self, settings, monkeypatch):
+        """0.43.0: `thinking="disabled"` becomes `thinking: {"type":
+        "disabled"}` on the create kwargs — the SDK default is adaptive on
+        newer Claude families, so a caller that priced quality without
+        thinking must explicitly turn it off and the request has to say so."""
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        AnthropicProvider().complete(
+            prompt="p", model="claude-sonnet-5", thinking="disabled"
+        )
+        assert captured["create_kwargs"]["thinking"] == {"type": "disabled"}
+
+    def test_thinking_adaptive_goes_on_the_wire(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        AnthropicProvider().complete(
+            prompt="p", model="claude-sonnet-5", thinking="adaptive"
+        )
+        assert captured["create_kwargs"]["thinking"] == {"type": "adaptive"}
+
+    def test_thinking_omitted_means_no_wire_field(self, settings, monkeypatch):
+        """0.43.0: a caller that did not pass ``thinking`` leaves the field
+        OFF the request entirely — no hidden default, so a pre-0.43.0 caller
+        sees the request bytes the SDK would have sent."""
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        AnthropicProvider().complete(prompt="p", model="claude-sonnet-5")
+        assert "thinking" not in captured["create_kwargs"]
+
+    def test_thinking_unknown_value_is_provider_error(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        self._fake_sdk(monkeypatch)
+        with pytest.raises(ProviderError, match="'disabled'"):
+            AnthropicProvider().complete(
+                prompt="p", model="claude-sonnet-5", thinking="off"
+            )
+
+    def test_stop_reason_is_carried_from_the_message(self, settings, monkeypatch):
+        """0.43.0: the vendor's stop_reason is read off the message and
+        placed on ProviderResult so a caller can tell a cut answer
+        (``max_tokens``) from a clean one (``end_turn``) without re-parsing
+        the body."""
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+
+        def create_cut(**kwargs):
+            usage = types.SimpleNamespace(
+                input_tokens=10,
+                output_tokens=4096,
+                cache_read_input_tokens=0,
+                cache_creation_input_tokens=0,
+            )
+            block = types.SimpleNamespace(type="text", text='{"done')
+            return types.SimpleNamespace(
+                content=[block], usage=usage, stop_reason="max_tokens"
+            )
+
+        self._fake_sdk(monkeypatch, create=create_cut)
+        result = AnthropicProvider().complete(prompt="p", model="m")
+        assert result.stop_reason == "max_tokens"
+
+    def test_stop_reason_default_when_message_has_none(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        self._fake_sdk(monkeypatch)  # default fake has no stop_reason attribute
+        result = AnthropicProvider().complete(prompt="p", model="m")
+        assert result.stop_reason is None
+
+
+class TestProviderBaseThinking:
+    """0.43.0: supports_thinking is the capability flag; the services layer
+    uses it, not an isinstance / hasattr guess, to decide whether to forward
+    the kwarg (tests in test_services.py cover the forwarding itself)."""
+
+    def test_default_supports_thinking_is_false(self):
+        assert LlmProvider.supports_thinking is False
+
+    def test_anthropic_supports_thinking_true(self):
+        assert AnthropicProvider.supports_thinking is True
+
+    def test_provider_result_stop_reason_default(self):
+        assert ProviderResult(text="x").stop_reason is None
+
 
 class TestOpenAICompatProxyAndTokenParam:
     """0.13.2: OPENAI_COMPAT_PROXY / OPENAI_COMPAT_MAX_TOKENS_PARAM."""

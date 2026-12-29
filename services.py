@@ -419,6 +419,7 @@ def complete(
     images: list | None = None,
     max_tokens: int | None = None,
     schema: dict | None = None,
+    thinking: str | None = None,
 ) -> dict:
     """Raw completion: ``{"status": "ok", "result": <text>, "usage": ...}``
     or ``{"status": "failure", "reason": ...}``.
@@ -573,6 +574,7 @@ def complete(
             images=images,
             schema=schema,
             max_tokens=max_tokens,
+            thinking=thinking,
             user_id=user_id,
             workspace_id=workspace_id,
             metadata=metadata,
@@ -625,6 +627,7 @@ def _complete_once(
     images,
     schema,
     max_tokens,
+    thinking,
     user_id,
     workspace_id,
     metadata,
@@ -713,6 +716,11 @@ def _complete_once(
                 "usage": {"input_tokens": 0, "output_tokens": 0},
                 "provider_used": provider_name,
                 "fallback_used": fallback_used,
+                # A prompt-cache hit left no network answer; the vendor's
+                # stop reason is unknowable, so the key is ``None`` rather
+                # than a guess. Callers that need a stop reason skip the
+                # text cache (images/schema requests already do).
+                "stop_reason": None,
             }
 
     # ── The checkpoint, read side ──────────────────────────────────────
@@ -738,6 +746,12 @@ def _complete_once(
                 "max_tokens": max_tokens,
                 "schema": bool(schema),
                 "images": [img.kind for img in images] if images else None,
+                # ``thinking`` steers the model's hidden budget and the
+                # same (prompt, schema, max_tokens) with a different
+                # thinking is a DIFFERENT answer the caller must not be
+                # served from an earlier run — include it in the key so a
+                # reused idempotency_key over a changed value re-runs.
+                "thinking": thinking,
                 "source": str(source),
             },
         )
@@ -786,6 +800,11 @@ def _complete_once(
                 "usage": usage,
                 "provider_used": provider_name,
                 "fallback_used": fallback_used,
+                # The stored vendor stop_reason, when the checkpoint was
+                # written by a build that records it. An older row has no
+                # such field — ``None`` is the honest answer rather than
+                # pretending one.
+                "stop_reason": stored.get("stop_reason"),
             }
 
     extra_meta = {}
@@ -822,6 +841,16 @@ def _complete_once(
                 "max_tokens cap — requested %s ignored, configured "
                 "MAX_TOKENS stays in effect",
                 provider_name, max_tokens,
+            )
+    if thinking is not None:
+        if backend.supports_thinking:
+            call_kwargs["thinking"] = str(thinking)
+        else:
+            logger.warning(
+                "stapel-agent: provider '%s' does not support steering a "
+                "thinking budget — requested %r ignored (as unsupported "
+                "max_tokens is), the backend's own default stays",
+                provider_name, thinking,
             )
 
     start = time.monotonic()
@@ -872,6 +901,10 @@ def _complete_once(
                 "status": "failure",
                 "reason": str(exc),
                 "failure_class": FAILURE_CLASS_INPUT,
+                # No completion was produced on the terminal-input path —
+                # the field is present so callers read one shape in every
+                # branch, and ``None`` is honest for "nothing generated".
+                "stop_reason": None,
             }
         return None
 
@@ -901,6 +934,11 @@ def _complete_once(
                 "thinking_tokens": result.thinking_tokens,
                 "cache_read_tokens": result.cache_read_tokens,
                 "cache_write_tokens": result.cache_write_tokens,
+                # Stored so a checkpoint reader can tell a cut answer
+                # from a clean one. A row written by an older build has
+                # no such field, and the reader returns ``None``; a build
+                # that rolls forward preserves the number.
+                "stop_reason": result.stop_reason,
             },
             user_id=user_id,
             workspace_id=workspace_id,
@@ -966,6 +1004,12 @@ def _complete_once(
         "usage": usage,
         "provider_used": provider_name,
         "fallback_used": fallback_used,
+        # The vendor's stop reason, ``None`` for a backend that does not
+        # report one. A caller that pinned a reasoning model with a
+        # thinking budget off and a schema uses this to tell a cut
+        # answer (``max_tokens``) from a refusal (``refusal``) from a
+        # clean one (``end_turn``) without re-parsing the body.
+        "stop_reason": getattr(result, "stop_reason", None),
     }
 
 
@@ -982,6 +1026,7 @@ def complete_json(
     max_tokens: int | None = None,
     schema: dict | None = None,
     idempotency_key: str | None = None,
+    thinking: str | None = None,
     validate=None,
     max_revisions: int = 0,
 ) -> dict:
@@ -1043,6 +1088,7 @@ def complete_json(
             # DIFFERENT prompt, and the prompt is in the checkpoint key,
             # so attempt 2 of one job cannot be served attempt 1's answer.
             idempotency_key=idempotency_key,
+            thinking=thinking,
         )
         if raw["status"] == "failure":
             return _drop_none(
@@ -1052,6 +1098,11 @@ def complete_json(
                     "usage": raw.get("usage"),
                     "ceiling": raw.get("ceiling"),
                     "requested_size": raw.get("requested_size"),
+                    # Carry the vendor's stop reason through the failure
+                    # path too: a ``max_tokens`` that cut the JSON is the
+                    # reason the parser then failed, and the caller needs
+                    # it to tell a cut answer from an invalid one.
+                    "stop_reason": raw.get("stop_reason"),
                 }
             )
 
@@ -1063,6 +1114,7 @@ def complete_json(
                     "reason": "Failed to parse JSON from LLM response",
                     "comment": comment,
                     "usage": raw.get("usage"),
+                    "stop_reason": raw.get("stop_reason"),
                 }
             )
         if model is not None:
@@ -1079,6 +1131,7 @@ def complete_json(
                         "status": "failure",
                         "reason": f"Response did not validate against {model.__name__}: {exc}",
                         "usage": raw.get("usage"),
+                        "stop_reason": raw.get("stop_reason"),
                     }
                 )
 
@@ -1093,6 +1146,7 @@ def complete_json(
                     "result": result,
                     "comment": comment,
                     "usage": raw.get("usage"),
+                    "stop_reason": raw.get("stop_reason"),
                 }
             )
 
@@ -1110,6 +1164,7 @@ def complete_json(
             "reason": REASON_OUTPUT_REJECTED,
             "violations": list(violations),
             "usage": raw.get("usage"),
+            "stop_reason": raw.get("stop_reason"),
         }
     )
 

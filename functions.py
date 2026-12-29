@@ -177,6 +177,20 @@ COMPLETE_SCHEMA = {
             "the provider: a completion is sampled, and two deliberate "
             "asks must be allowed to differ.",
         },
+        "thinking": {
+            "type": "string",
+            "enum": ["disabled", "adaptive"],
+            "description": "Steer a reasoning model's hidden thinking "
+            "budget. ``disabled`` pins it off (the model answers inside "
+            "``max_tokens`` with no thinking); ``adaptive`` lets the "
+            "model draw from the ``max_tokens`` budget as it needs — the "
+            "API default on models that think by default. Omitted leaves the "
+            "field off the wire entirely; a backend without "
+            "``supports_thinking`` ignores the value with a logged "
+            "warning (as unsupported ``max_tokens`` is). The checkpoint "
+            "key covers it, so two calls that differ only here get two "
+            "answers.",
+        },
         **ATTRIBUTION_PROPERTIES,
     },
     "required": ["prompt", "model"],
@@ -237,6 +251,7 @@ def llm_complete(payload: dict) -> dict:
         max_tokens=payload.get("max_tokens"),
         schema=payload.get("schema"),
         idempotency_key=payload.get("idempotency_key"),
+        thinking=payload.get("thinking"),
         **_identity_kwargs(payload),
     )
 

@@ -69,7 +69,17 @@ class ProviderTimeout(RetryableProviderError):
 
 @dataclass
 class ProviderResult:
-    """Raw completion text plus the token accounting the ledger needs."""
+    """Raw completion text plus the token accounting the ledger needs.
+
+    ``stop_reason`` is the vendor's reason the generation stopped
+    (``end_turn``, ``max_tokens``, ``refusal``, ``stop_sequence``, ...). A
+    completion that ended at the output-token cap and could not be parsed
+    is useless to the caller in the exact same way a successful short
+    answer is useful — the caller cannot tell the two apart without this
+    field, and a retry may pay for another cut answer. Providers that do
+    not report a stop reason leave it ``None``; the downstream reply
+    carries ``None`` through rather than inventing a value.
+    """
 
     text: str
     input_tokens: int = 0
@@ -77,6 +87,7 @@ class ProviderResult:
     thinking_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    stop_reason: str | None = None
 
 
 class LlmProvider(ABC):
@@ -113,6 +124,24 @@ class LlmProvider(ABC):
     # that. The service therefore fails such a request outright rather
     # than degrading it.
     supports_schema: bool = False
+
+    # Backends that can steer a reasoning model's hidden thinking budget set
+    # this True AND accept the optional ``thinking`` kwarg in complete()
+    # (``"disabled"`` to turn it off, ``"adaptive"`` to let the model draw
+    # from the ``max_tokens`` budget as it needs). The service never
+    # forwards the kwarg to a provider that leaves it False — a requested
+    # value is ignored with a logged warning, exactly as ``max_tokens`` is
+    # for providers without ``supports_max_tokens``. Pre-existing
+    # subclasses that do not accept the kwarg keep working.
+    #
+    # Why a separate capability. The vendors handle the field differently:
+    # Anthropic sends it inline as ``thinking: {"type": v}``, OpenAI-style
+    # reasoning endpoints route it through ``reasoning_effort`` and the
+    # caller spells the value in a different vocabulary, and a CLI
+    # provider without a wire does not steer thinking at all. One truthy
+    # flag per backend and a logged warning when a caller asked for a
+    # value the backend cannot steer keeps the flag honest.
+    supports_thinking: bool = False
 
     @classmethod
     def configuration_error(cls) -> str | None:
@@ -181,6 +210,12 @@ class LlmProvider(ABC):
         the configured ``MAX_TOKENS``) follows the same discipline: only
         ever passed when ``supports_max_tokens`` is True, only as a
         keyword, only when the caller requested a cap.
+
+        ``thinking`` (one of ``"disabled"`` / ``"adaptive"``) follows the
+        same discipline: only ever passed when ``supports_thinking`` is
+        True, only as a keyword, only when the caller requested a value.
+        A caller that measured quality with thinking off must be able to
+        keep it off; without the field the provider's default applies.
         """
 
 

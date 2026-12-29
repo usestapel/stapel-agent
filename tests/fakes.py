@@ -47,6 +47,7 @@ class FakeProvider(LlmProvider):
     supports_images = True  # vision tests route ImageRefs through it
     supports_max_tokens = True  # per-call cap tests route max_tokens through it
     supports_schema = True  # structured-output tests route a schema through it
+    supports_thinking = True  # 0.43.0: thinking-steering tests route it through
 
     calls: list[dict] = []
     result = ProviderResult(text='{"answer": 42}')
@@ -72,7 +73,7 @@ class FakeProvider(LlmProvider):
         cls.responder = None
 
     def complete(self, *, prompt, model, system_prompt=None, images=None,
-                 max_tokens=None, schema=None):
+                 max_tokens=None, schema=None, thinking=None):
         cls = type(self)
         cls.calls.append(
             {
@@ -82,6 +83,7 @@ class FakeProvider(LlmProvider):
                 "images": images,
                 "max_tokens": max_tokens,
                 "schema": schema,
+                "thinking": thinking,
             }
         )
         if cls.error is not None:
@@ -94,6 +96,7 @@ class FakeProvider(LlmProvider):
                 images=images,
                 max_tokens=max_tokens,
                 schema=schema,
+                thinking=thinking,
             )
         return cls.result
 
@@ -119,7 +122,7 @@ class OutOfCreditsProvider(FakeProvider):
     )
 
     def complete(self, *, prompt, model, system_prompt=None, images=None,
-                 max_tokens=None, schema=None):
+                 max_tokens=None, schema=None, thinking=None):
         cls = type(self)
         cls.calls.append({"prompt": prompt, "model": model})
         raise status_error(

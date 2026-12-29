@@ -85,6 +85,15 @@ class AnthropicProvider(LlmProvider):
     supports_images = True
     supports_max_tokens = True
     supports_schema = True
+    supports_thinking = True
+
+    #: Accepted ``thinking`` values, mapped to the wire ``thinking.type``.
+    #: ``"disabled"`` turns the model's thinking off; ``"adaptive"`` lets
+    #: the model decide (what the Messages API does by default on models
+    #: that think by default). Thinking and the answer share ``max_tokens``,
+    #: so a caller that measured quality with thinking off must be able to
+    #: keep it off.
+    _THINKING_WIRE = {"disabled": "disabled", "adaptive": "adaptive"}
 
     @classmethod
     def configuration_error(cls) -> str | None:
@@ -110,6 +119,7 @@ class AnthropicProvider(LlmProvider):
         images: list | None = None,
         max_tokens: int | None = None,
         schema: dict | None = None,
+        thinking: str | None = None,
     ) -> ProviderResult:
         api_key = agent_settings.ANTHROPIC_API_KEY
         auth_token = agent_settings.ANTHROPIC_AUTH_TOKEN
@@ -160,6 +170,21 @@ class AnthropicProvider(LlmProvider):
             kwargs["output_config"] = {
                 "format": {"type": "json_schema", "schema": to_strict_subset(schema)}
             }
+        if thinking is not None:
+            # The service only forwards this kwarg when the caller
+            # requested a value, so an unknown spelling is a caller bug:
+            # the service's own gate rejected every other unknown field,
+            # and silently falling back to the SDK default on "it looked
+            # like a typo" is the trap this field was added to avoid.
+            try:
+                wire = self._THINKING_WIRE[thinking]
+            except KeyError as exc:
+                raise ProviderError(
+                    f"thinking={thinking!r} is not one of 'disabled' / "
+                    "'adaptive' — Anthropic accepts those two",
+                    provider=self.name, reason="input",
+                ) from exc
+            kwargs["thinking"] = {"type": wire}
         try:
             message = client.messages.create(**kwargs)
         except Exception as exc:
@@ -184,12 +209,14 @@ class AnthropicProvider(LlmProvider):
             if getattr(block, "type", "") == "text"
         )
         usage = getattr(message, "usage", None)
+        stop_reason = getattr(message, "stop_reason", None)
         return ProviderResult(
             text=text,
             input_tokens=getattr(usage, "input_tokens", 0) or 0,
             output_tokens=getattr(usage, "output_tokens", 0) or 0,
             cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
             cache_write_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            stop_reason=stop_reason if isinstance(stop_reason, str) else None,
         )
 
 

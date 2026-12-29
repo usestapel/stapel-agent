@@ -3,6 +3,31 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.43.0] — 2026-12-28
+
+- **Steer a reasoning model's thinking budget, tell a cut answer from an
+  invalid one.** `llm.complete` and `services.complete` / `complete_json`
+  accept an optional `thinking` enum (`"disabled"` / `"adaptive"`) threaded
+  to the Anthropic provider as `thinking: {"type": v}`; a caller that
+  priced quality with the field off on a reasoning model now gets the
+  field off. Backends without `supports_thinking` ignore the value with a
+  logged warning, the same way `supports_max_tokens` is ignored —
+  pre-existing provider subclasses with older signatures keep working.
+  `thinking` JOINS the checkpoint key: a reused idempotency key over a
+  changed value re-runs rather than serving a stored answer.
+- **`stop_reason` on `ProviderResult` and on every reply.** The
+  Anthropic provider reads `message.stop_reason`; `complete` and
+  `complete_json` return it in both the `ok` and `failure` reply dicts
+  (including the parse-failure and schema-validation paths) and the
+  `llm.complete` comm function and the HTTP view carry it through
+  verbatim. A caller whose constrained decoder cut its JSON at
+  `max_tokens` can now tell that from a refusal or a malformed response
+  without re-parsing the body. A prompt-cache hit and the terminal
+  `TERMINAL_INPUT` chain refusal carry `stop_reason: None` — the vendor's
+  reason is unknowable there, and the field is honest rather than
+  inventing one. A checkpoint row written by an older build has no
+  stop_reason; the reader returns `None` for it.
+
 ## [0.42.2] — 2026-12-23
 
 - **`cdn_claims_audit` no longer fails on this app's tables.** `PromptLog`
