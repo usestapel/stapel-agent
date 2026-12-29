@@ -3,7 +3,7 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.43.0] — 2026-12-28
+## [0.43.0] — 2026-12-29
 
 - **Steer a reasoning model's thinking budget, tell a cut answer from an
   invalid one.** `llm.complete` and `services.complete` / `complete_json`
@@ -27,6 +27,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reason is unknowable there, and the field is honest rather than
   inventing one. A checkpoint row written by an older build has no
   stop_reason; the reader returns `None` for it.
+- **CI is green again with today's dependencies (#3).** The real alert-path
+  test reads the store after `stapel_alerts.flush()` (stapel-alerts 0.5.0
+  moved delivery to a background worker), and the error contract lists
+  stapel-core 0.109's two new keys (`docs/errors.json`, `docs/llms.txt`).
+  No runtime change.
 
 ## [0.42.2] — 2026-12-23
 
