@@ -123,7 +123,28 @@ _old = _runner.setup_databases()
 #: passing, and no event ever had it. ``provider_quota`` is not a member of the
 #: store's closed EventKind set, so every provider alert we filed was being
 #: normalised to ``exception`` and read in the tracker as a crash.
+#:
+#: THE STORE IS READ AFTER ``flush()``. Since stapel-alerts 0.5.0 ``capture()``
+#: only enqueues: one worker thread per process writes the store on its own
+#: database connection, so a row asserted right after the call is not there
+#: yet (and reading while the worker writes the shared in-memory sqlite answers
+#: "database table is locked"). Its changelog says consumer tests asserting
+#: alert rows call ``stapel_alerts.flush()``, and ``DELIVERY = "sync"`` is an
+#: emergency switch, not a test seam. ``flush()`` is True only when nothing is
+#: left queued and no delivery failed, so a store write that failed is a red
+#: test here, never a missing row explained away. Releases before 0.5.0 wrote
+#: in the caller's thread and export no ``flush``: nothing to wait for.
 _ASSERT_ROW = """
+try:
+    from stapel_alerts import flush as _alerts_flush
+except ImportError:
+    _alerts_flush = None
+if _alerts_flush is not None:
+    assert _alerts_flush(10.0), (
+        "stapel_alerts.flush() returned False: the delivery worker did not "
+        "store every queued event within 10 s, or a delivery failed"
+    )
+
 from stapel_alerts.models import ErrorEvent, Issue
 
 events = list(ErrorEvent.objects.all())
