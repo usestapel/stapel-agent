@@ -30,7 +30,7 @@ pip install stapel-agent
 | Config axes | 4 |
 | Usage surface | 5 |
 | Extension points | 4 |
-| Error codes | 54 |
+| Error codes | 56 |
 | Fleet dependencies | [`stapel-core`](https://github.com/usestapel/stapel-core) |
 
 ## Documentation
