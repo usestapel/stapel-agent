@@ -362,6 +362,10 @@ def _usage(
             input_tokens=tokens["input_tokens"],
             output_tokens=tokens["output_tokens"],
             thinking_tokens=tokens["thinking_tokens"],
+            # 0.44.0: priced, no longer only recorded - a cached call's
+            # writes and reads are most of what it costs.
+            cache_read_tokens=tokens["cache_read_tokens"],
+            cache_write_tokens=tokens["cache_write_tokens"],
             base_url=base_url,
             extra_prices=agent_settings.COMPLETION_PRICES,
         ),
@@ -404,6 +408,31 @@ def _resolve_schema(schema):
     )
 
 
+def _blocks_text(blocks) -> str:
+    """The ledger's ``prompt`` for a block request: the blocks' texts, in order.
+
+    The row keeps what the model was asked, exactly as it does for a plain
+    prompt (the same retention and erasure paths apply to it). The blocks'
+    ``cache_control`` is request SHAPE and is recorded as counts in
+    ``metadata``, never as a second copy of the content.
+    """
+    return "\n\n".join(str(block.get("text") or "") for block in blocks)
+
+
+def _blocks_digest(blocks) -> str:
+    """sha256 over the blocks as sent - every text AND every cache_control.
+
+    The checkpoint key's part for a block request. The markers are in it on
+    purpose: the key is the provider call's whole input (see
+    :mod:`stapel_agent.checkpoint`), and a cached and an uncached request are
+    two different calls even where the answer would read the same.
+    """
+    canonical = json.dumps(
+        blocks, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def complete(
     prompt: str,
     model_size: str,
@@ -420,6 +449,7 @@ def complete(
     max_tokens: int | None = None,
     schema: dict | None = None,
     thinking: str | None = None,
+    user_content_blocks: list | None = None,
 ) -> dict:
     """Raw completion: ``{"status": "ok", "result": <text>, "usage": ...}``
     or ``{"status": "failure", "reason": ...}``.
@@ -472,7 +502,33 @@ def complete(
     images, a schema changes the shape of the answer while the prompt
     cache is keyed on text alone, so schema calls bypass both lookup and
     store.
+
+    *user_content_blocks* (0.44.0) is the user turn as a list of text
+    blocks INSTEAD of *prompt* (pass ``""``), so each block's
+    ``cache_control`` reaches the vendor: the prefix several calls share is
+    billed in full once and at the cache-read rate after. Never with a
+    non-empty *prompt* or with *images* (a ``failure_class="input"``
+    failure). Served only by a provider with ``supports_content_blocks``;
+    any other is skipped as "unsupported", exactly as one without
+    ``supports_images`` is. Like images and schema, block calls bypass the
+    text-keyed prompt cache; the checkpoint key covers the blocks, markers
+    included, and the ledger row's ``prompt`` holds their texts.
     """
+    blocks = list(user_content_blocks) if user_content_blocks else None
+    if blocks is not None:
+        from collections.abc import Mapping
+
+        if prompt or images or not all(isinstance(b, Mapping) for b in blocks):
+            return {
+                "status": "failure",
+                "reason": (
+                    "user_content_blocks must be a list of text-block objects "
+                    "and is the whole user turn: send it without prompt and "
+                    "without images"
+                ),
+                "failure_class": FAILURE_CLASS_INPUT,
+            }
+
     models = agent_settings.MODELS or {}
     if model_size not in models:
         return {
@@ -575,6 +631,7 @@ def complete(
             schema=schema,
             max_tokens=max_tokens,
             thinking=thinking,
+            user_content_blocks=blocks,
             user_id=user_id,
             workspace_id=workspace_id,
             metadata=metadata,
@@ -636,6 +693,7 @@ def _complete_once(
     fallback_used: bool,
     attempts: list[dict],
     record_attempt,
+    user_content_blocks=None,
 ) -> dict | None:
     """One provider's turn. A dict ends the chain; ``None`` walks on.
 
@@ -688,7 +746,25 @@ def _complete_once(
         )
         return None
 
+    if user_content_blocks and not backend.supports_content_blocks:
+        # Not degraded to one flattened string: that would answer, and bill
+        # the shared prefix in full on every call - the cost the caller sent
+        # blocks to avoid (see LlmProvider.supports_content_blocks).
+        record_attempt(
+            provider_name,
+            reason="unsupported",
+            error=(
+                f"Provider '{provider_name}' does not support "
+                "user_content_blocks (prompt caching) — route the call to "
+                "the anthropic provider, or send a prompt string"
+            ),
+        )
+        return None
+
     model = backend.resolve_model(model_size, models[model_size])
+    # What the ledger row records as the prompt: the text itself, or the
+    # blocks' texts for a block request (see _blocks_text).
+    logged_prompt = _blocks_text(user_content_blocks) if user_content_blocks else prompt
 
     policy = _cache_policy()
     scope = str(user_id) if user_id is not None else None
@@ -696,6 +772,7 @@ def _complete_once(
         not skip_cache
         and not images
         and not schema
+        and not user_content_blocks
         and _cache_allowed(policy, source, scope)
     ):
         cached = policy.lookup(
@@ -753,6 +830,14 @@ def _complete_once(
                 # reused idempotency_key over a changed value re-runs.
                 "thinking": thinking,
                 "source": str(source),
+                # 0.44.0: a block request's whole user turn. Only present
+                # when blocks were sent, so the key of every prompt-string
+                # call is exactly what it was before the field existed.
+                **(
+                    {"user_content_blocks": _blocks_digest(user_content_blocks)}
+                    if user_content_blocks
+                    else {}
+                ),
             },
         )
         hit = checkpoint.load(ckpt_key, surface="complete")
@@ -776,7 +861,7 @@ def _complete_once(
                 source=source,
                 model=model,
                 model_size=model_size,
-                prompt=prompt,
+                prompt=logged_prompt,
                 system_prompt=system_prompt,
                 response=stored.get("text"),
                 status=PromptStatus.SUCCESS,
@@ -814,12 +899,20 @@ def _complete_once(
             "count": len(images),
             "kinds": [img.kind for img in images],
         }
+    if user_content_blocks:
+        # Counts only: the texts are the row's prompt already.
+        extra_meta["user_content_blocks"] = {
+            "count": len(user_content_blocks),
+            "cache_control": sum(
+                1 for b in user_content_blocks if b.get("cache_control")
+            ),
+        }
 
     log = PromptLog(
         source=source,
         model=model,
         model_size=model_size,
-        prompt=prompt,
+        prompt=logged_prompt,
         system_prompt=system_prompt,
         **_identity(user_id, workspace_id),
         metadata={**(metadata or {}), "provider": provider_name, **extra_meta},
@@ -828,6 +921,10 @@ def _complete_once(
     # The kwargs travel only when non-empty/requested, so pre-existing
     # provider subclasses with older signatures keep working.
     call_kwargs = {"images": list(images)} if images else {}
+    if user_content_blocks:
+        # Guarded above: only a backend with supports_content_blocks gets
+        # here. A copy per block, so a provider cannot reach the caller's.
+        call_kwargs["user_content_blocks"] = [dict(b) for b in user_content_blocks]
     if schema:
         # Guarded above: a provider without supports_schema never reaches
         # here, so no pre-schema subclass ever sees the kwarg.
@@ -984,9 +1081,14 @@ def _complete_once(
 
     # No-op for the default policy (the ledger row above IS its storage);
     # external-store policies (Redis, ...) hook in here. Never store
-    # multimodal or schema-constrained results — the text key sees
-    # neither the pixels nor the requested shape.
-    if not images and not schema and _cache_allowed(policy, source, scope):
+    # multimodal, schema-constrained or block results — the text key sees
+    # neither the pixels, nor the requested shape, nor the blocks.
+    if (
+        not images
+        and not schema
+        and not user_content_blocks
+        and _cache_allowed(policy, source, scope)
+    ):
         policy.store(
             prompt,
             system_prompt,
@@ -1029,6 +1131,7 @@ def complete_json(
     thinking: str | None = None,
     validate=None,
     max_revisions: int = 0,
+    user_content_blocks: list | None = None,
 ) -> dict:
     """The ``llm.complete`` surface shared by the HTTP view and the comm
     function: prepend the JSON-API system prompt (unless the caller brings
@@ -1060,6 +1163,11 @@ def complete_json(
     run out and the answer is still rejected the call FAILS with
     :data:`REASON_OUTPUT_REJECTED` and the violations attached — the caller
     never receives prose this function has already established is wrong.
+
+    *user_content_blocks* is passed to :func:`complete` as it is (see there);
+    a revision of a block request appends the rejection note as one more
+    text block, so the original blocks - and their cached prefix - stay
+    exactly as they were.
     """
     schema, model = _resolve_schema(schema)
 
@@ -1069,6 +1177,8 @@ def complete_json(
         effective_system_prompt = system_prompt or JSON_API_SYSTEM_PROMPT
 
     attempt_prompt = prompt
+    blocks = list(user_content_blocks) if user_content_blocks else None
+    attempt_blocks = blocks
     violations: tuple = ()
     # One attempt, plus one more per allowed revision.
     for attempt in range(int(max_revisions) + 1):
@@ -1089,6 +1199,7 @@ def complete_json(
             # so attempt 2 of one job cannot be served attempt 1's answer.
             idempotency_key=idempotency_key,
             thinking=thinking,
+            user_content_blocks=attempt_blocks,
         )
         if raw["status"] == "failure":
             return _drop_none(
@@ -1156,7 +1267,12 @@ def complete_json(
             int(max_revisions) + 1,
             ", ".join(violations),
         )
-        attempt_prompt = _revision_prompt(prompt, violations)
+        if blocks is not None:
+            attempt_blocks = [
+                *blocks, {"type": "text", "text": _revision_note(violations)}
+            ]
+        else:
+            attempt_prompt = _revision_prompt(prompt, violations)
 
     return _drop_none(
         {
@@ -1169,16 +1285,10 @@ def complete_json(
     )
 
 
-def _revision_prompt(prompt: str, violations) -> str:
-    """The original request, plus what was wrong with the last answer.
-
-    Naming the violations is the whole point. Re-sending the same prompt
-    samples the same distribution and mostly reproduces the same defect; a
-    model told which rule it broke usually does not break it twice.
-    """
+def _revision_note(violations) -> str:
+    """What was wrong with the last answer, as an instruction to the model."""
     listed = "\n".join(f"- {code}" for code in violations)
     return (
-        f"{prompt}\n\n"
         "Your previous answer was REJECTED and is not acceptable. "
         "It broke these rules:\n"
         f"{listed}\n\n"
@@ -1186,6 +1296,16 @@ def _revision_prompt(prompt: str, violations) -> str:
         "do not explain, do not mention this correction — return only the "
         "corrected answer."
     )
+
+
+def _revision_prompt(prompt: str, violations) -> str:
+    """The original request, plus what was wrong with the last answer.
+
+    Naming the violations is the whole point. Re-sending the same prompt
+    samples the same distribution and mostly reproduces the same defect; a
+    model told which rule it broke usually does not break it twice.
+    """
+    return f"{prompt}\n\n{_revision_note(violations)}"
 
 
 def translate(

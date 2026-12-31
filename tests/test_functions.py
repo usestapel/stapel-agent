@@ -157,6 +157,91 @@ class TestLlmComplete:
                 )
 
 
+#: The shape the traction check pass sends: a shared transcript marked for
+#: caching, then the one question (synthetic text only).
+_BLOCKS = [
+    {"type": "text", "text": "SHARED TRANSCRIPT", "cache_control": {"type": "ephemeral"}},
+    {"type": "text", "text": "QUESTION 1"},
+]
+
+
+@pytest.mark.django_db
+class TestLlmCompleteContentBlocks:
+    """0.44.0: ``user_content_blocks`` crosses comm with its cache_control
+    intact, and the contract (the committed file, which is what validates)
+    admits exactly one user turn."""
+
+    def test_blocks_reach_the_provider_as_a_list(self, fake_provider):
+        result = call(
+            "llm.complete",
+            {"user_content_blocks": _BLOCKS, "model": "medium", "provider": "fake"},
+        )
+        assert result["status"] == "ok"
+        sent = fake_provider.calls[0]
+        assert sent["prompt"] == ""
+        assert sent["user_content_blocks"] == _BLOCKS
+        assert sent["user_content_blocks"][0]["cache_control"] == {"type": "ephemeral"}
+        assert "cache_control" not in sent["user_content_blocks"][1]
+
+    def test_a_ttl_is_admitted(self, fake_provider):
+        blocks = [
+            {"type": "text", "text": "T", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+            {"type": "text", "text": "Q"},
+        ]
+        result = call("llm.complete", {"user_content_blocks": blocks, "model": "small"})
+        assert result["status"] == "ok"
+        assert fake_provider.calls[0]["user_content_blocks"][0]["cache_control"]["ttl"] == "1h"
+
+    def test_prompt_and_blocks_together_are_refused(self, fake_provider):
+        with pytest.raises(SchemaValidationError):
+            call(
+                "llm.complete",
+                {"prompt": "p", "user_content_blocks": _BLOCKS, "model": "small"},
+            )
+        assert fake_provider.calls == []
+
+    def test_neither_prompt_nor_blocks_is_refused(self, fake_provider):
+        with pytest.raises(SchemaValidationError):
+            call("llm.complete", {"model": "small"})
+
+    def test_blocks_and_images_together_are_refused(self, fake_provider):
+        with pytest.raises(SchemaValidationError):
+            call(
+                "llm.complete",
+                {
+                    "user_content_blocks": _BLOCKS,
+                    "images": [{"url": "https://example.com/a.png"}],
+                    "model": "small",
+                },
+            )
+        assert fake_provider.calls == []
+
+    @pytest.mark.parametrize(
+        "blocks",
+        [
+            [],
+            [{"type": "image", "text": "x"}],
+            [{"type": "text"}],
+            [{"type": "text", "text": 7}],
+            [{"type": "text", "text": "x", "citations": True}],
+            [{"type": "text", "text": "x", "cache_control": {"type": "persistent"}}],
+            [{"type": "text", "text": "x", "cache_control": {"type": "ephemeral", "ttl": "10m"}}],
+            [{"type": "text", "text": "x", "cache_control": {}}],
+            "SHARED TRANSCRIPT",
+        ],
+    )
+    def test_malformed_blocks_are_refused_at_the_wire(self, fake_provider, blocks):
+        with pytest.raises(SchemaValidationError):
+            call("llm.complete", {"user_content_blocks": blocks, "model": "small"})
+        assert fake_provider.calls == []
+
+    def test_a_prompt_only_payload_is_unchanged(self, fake_provider):
+        """Every 0.43.x caller keeps working: no blocks, no new key."""
+        call("llm.complete", {"prompt": "give json", "model": "small"})
+        assert fake_provider.calls[0]["prompt"] == "give json"
+        assert fake_provider.calls[0]["user_content_blocks"] is None
+
+
 @pytest.mark.django_db
 class TestLlmTranslate:
     def test_happy_path(self, fake_provider):

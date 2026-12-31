@@ -106,7 +106,16 @@ class OpenAICompatProvider(LlmProvider):
         images: list | None = None,
         max_tokens: int | None = None,
         schema: dict | None = None,
+        user_content_blocks: list | None = None,
     ) -> ProviderResult:
+        if user_content_blocks:
+            # supports_content_blocks is False, so the service never sends
+            # them here; a direct caller is told plainly rather than having
+            # its cache_control markers silently flattened away.
+            raise ProviderError(
+                "user_content_blocks is only supported by the anthropic provider",
+                provider=self.name, reason="input",
+            )
         cls = type(self)
         base_url = (cls._setting("base_url_setting") or "").rstrip("/")
         if not base_url:

@@ -31,8 +31,21 @@ class ClaudeCodeCLIProvider(LlmProvider):
         return None
 
     def complete(
-        self, *, prompt: str, model: str, system_prompt: str | None = None
+        self,
+        *,
+        prompt: str,
+        model: str,
+        system_prompt: str | None = None,
+        user_content_blocks: list | None = None,
     ) -> ProviderResult:
+        if user_content_blocks:
+            # `claude -p` takes one prompt string: there is no content array
+            # to carry a block's cache_control (supports_content_blocks is
+            # False, so the service never routes blocks here).
+            raise ProviderError(
+                "user_content_blocks is only supported by the anthropic provider",
+                provider=self.name, reason="input",
+            )
         args = [
             agent_settings.CLI_BINARY,
             "-p",

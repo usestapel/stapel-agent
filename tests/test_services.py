@@ -482,3 +482,218 @@ class TestStopReasonThroughCommFunction:
                 "llm.complete",
                 {"prompt": "p", "model": "medium", "thinking": "high"},
             )
+
+
+#: Synthetic stand-ins for the traction check pass's two blocks: the shared
+#: transcript marked for caching, then the one question.
+BLOCKS = [
+    {"type": "text", "text": "SHARED TRANSCRIPT", "cache_control": {"type": "ephemeral"}},
+    {"type": "text", "text": "QUESTION 1"},
+]
+
+
+def _no_blocks_provider():
+    """A registered provider without ``supports_content_blocks``."""
+    from stapel_agent.providers import register_provider
+    from stapel_agent.tests.fakes import FakeProvider
+
+    class NoBlocksProvider(FakeProvider):
+        name = "no-blocks"
+        supports_content_blocks = False
+
+    register_provider("no-blocks", NoBlocksProvider)
+    return NoBlocksProvider
+
+
+@pytest.mark.django_db
+class TestContentBlocks:
+    """0.44.0: ``user_content_blocks`` through the service — forwarded only to
+    a backend that can take them, never mixed with a prompt or images, out of
+    the text cache, inside the checkpoint key, priced with its cache tokens."""
+
+    @pytest.fixture(autouse=True)
+    def _runtime_providers(self):
+        from stapel_agent.providers import _reset_runtime_providers
+
+        yield
+        _reset_runtime_providers()
+
+    def test_blocks_are_forwarded_and_the_prompt_stays_empty(self, fake_provider):
+        result = services.complete("", "medium", user_content_blocks=BLOCKS)
+        assert result["status"] == "ok"
+        sent = fake_provider.calls[0]
+        assert sent["prompt"] == ""
+        assert sent["user_content_blocks"] == BLOCKS
+        assert sent["user_content_blocks"][0] is not BLOCKS[0]  # a copy
+
+    def test_the_ledger_row_holds_the_texts_and_the_counts(self, fake_provider):
+        services.complete("", "medium", user_content_blocks=BLOCKS)
+        log = PromptLog.objects.get()
+        assert log.prompt == "SHARED TRANSCRIPT\n\nQUESTION 1"
+        assert log.metadata["user_content_blocks"] == {"count": 2, "cache_control": 1}
+
+    def test_a_backend_without_the_capability_is_skipped(self, fake_provider):
+        no_blocks = _no_blocks_provider()
+        result = services.complete(
+            "", "medium", provider="no-blocks", user_content_blocks=BLOCKS,
+        )
+        assert result["status"] == "failure"
+        assert result["failure_class"] == "config"
+        assert result["provider_reasons"] == ["unsupported"]
+        assert "user_content_blocks" in result["reason"]
+        assert no_blocks.calls == []
+        assert not PromptLog.objects.exists()
+
+    def test_the_chain_walks_past_a_backend_without_the_capability(
+        self, fake_provider, settings,
+    ):
+        _no_blocks_provider()
+        settings.STAPEL_AGENT = {
+            **settings.STAPEL_AGENT,
+            "DEFAULT_PROVIDER": "no-blocks",
+            "PROVIDER_FALLBACK_CHAIN": ["fake"],
+        }
+        result = services.complete("", "medium", user_content_blocks=BLOCKS)
+        assert result["status"] == "ok"
+        assert result["provider_used"] == "fake"
+        assert result["fallback_used"] is True
+        assert fake_provider.calls[-1]["user_content_blocks"] == BLOCKS
+
+    def test_blocks_with_a_prompt_fail_as_input(self, fake_provider):
+        result = services.complete("p", "medium", user_content_blocks=BLOCKS)
+        assert result["status"] == "failure"
+        assert result["failure_class"] == "input"
+        assert fake_provider.calls == []
+        assert not PromptLog.objects.exists()
+
+    def test_blocks_with_images_fail_as_input(self, fake_provider):
+        from stapel_agent.images.base import ImageRef
+
+        result = services.complete(
+            "", "medium", user_content_blocks=BLOCKS,
+            images=[ImageRef(url="https://example.com/a.png")],
+        )
+        assert result["status"] == "failure"
+        assert result["failure_class"] == "input"
+        assert fake_provider.calls == []
+
+    def test_blocks_bypass_the_text_cache(self, fake_provider, settings):
+        """Every block request has the same (empty) prompt string: a text-keyed
+        cache would serve the first one's answer to all the others. A policy
+        that would cache everything is not even asked."""
+        from stapel_agent.tests.fakes import RecordingCachePolicy
+
+        settings.STAPEL_AGENT = {
+            **settings.STAPEL_AGENT,
+            "CACHE_POLICY": "stapel_agent.tests.fakes.RecordingCachePolicy",
+        }
+        RecordingCachePolicy.reset()
+        try:
+            other = [BLOCKS[0], {"type": "text", "text": "QUESTION 2"}]
+            services.complete("", "medium", user_content_blocks=BLOCKS, user_id="u-1")
+            services.complete("", "medium", user_content_blocks=other, user_id="u-1")
+            assert len(fake_provider.calls) == 2
+            assert RecordingCachePolicy.lookups == []
+            assert RecordingCachePolicy.stores == []
+        finally:
+            RecordingCachePolicy.reset()
+
+    def test_the_same_blocks_are_one_checkpoint(self, fake_provider):
+        first = services.complete(
+            "", "medium", user_content_blocks=BLOCKS, idempotency_key="run:1",
+        )
+        second = services.complete(
+            "", "medium", user_content_blocks=BLOCKS, idempotency_key="run:1",
+        )
+        assert len(fake_provider.calls) == 1
+        assert second["result"] == first["result"]
+        assert second["usage"]["cost_usd"] == 0
+        rows = list(PromptLog.objects.order_by("id"))
+        assert rows[1].prompt == "SHARED TRANSCRIPT\n\nQUESTION 1"
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            # another question under the same key
+            [BLOCKS[0], {"type": "text", "text": "QUESTION 2"}],
+            # the same texts without the marker
+            [{"type": "text", "text": "SHARED TRANSCRIPT"}, BLOCKS[1]],
+            # the same texts with a different ttl
+            [{"type": "text", "text": "SHARED TRANSCRIPT",
+              "cache_control": {"type": "ephemeral", "ttl": "1h"}}, BLOCKS[1]],
+        ],
+    )
+    def test_changed_blocks_are_a_new_call(self, fake_provider, changed):
+        services.complete("", "medium", user_content_blocks=BLOCKS, idempotency_key="run:1")
+        services.complete("", "medium", user_content_blocks=changed, idempotency_key="run:1")
+        assert len(fake_provider.calls) == 2
+
+    def test_a_prompt_calls_key_is_what_it_was(self, fake_provider, monkeypatch):
+        """The blocks part joins the key ONLY for a block request: every
+        prompt-string checkpoint written by 0.43.x stays reachable."""
+        from stapel_agent import checkpoint
+
+        seen = []
+        original = checkpoint.call_key
+
+        def spy(surface, *, parts, **kw):
+            seen.append(dict(parts))
+            return original(surface, parts=parts, **kw)
+
+        monkeypatch.setattr(checkpoint, "call_key", spy)
+        services.complete("p", "medium", idempotency_key="k-1")
+        services.complete("", "medium", user_content_blocks=BLOCKS, idempotency_key="k-2")
+        assert "user_content_blocks" not in seen[0]
+        assert set(seen[0]) == {
+            "idempotency_key", "prompt", "system_prompt", "provider", "model",
+            "model_size", "max_tokens", "schema", "images", "thinking", "source",
+        }
+        digest = seen[1]["user_content_blocks"]
+        assert len(digest) == 64 and "SHARED" not in digest
+
+    def test_complete_json_threads_the_blocks(self, fake_provider):
+        reply = services.complete_json(
+            "", "medium", user_content_blocks=BLOCKS, schema={"type": "object"},
+        )
+        assert reply["status"] == "ok"
+        assert reply["result"] == {"answer": 42}
+        assert fake_provider.calls[0]["user_content_blocks"] == BLOCKS
+
+    def test_a_revision_appends_one_block_and_keeps_the_prefix(self, fake_provider):
+        answers = [
+            ProviderResult(text='{"answer": 1}'),
+            ProviderResult(text='{"answer": 2}'),
+        ]
+        fake_provider.responder = lambda **kw: answers.pop(0)
+        reply = services.complete_json(
+            "", "medium", user_content_blocks=BLOCKS,
+            validate=lambda r: [] if r["answer"] == 2 else ["wrong_answer"],
+            max_revisions=1,
+        )
+        assert reply["status"] == "ok"
+        first, second = fake_provider.calls
+        assert first["user_content_blocks"] == BLOCKS
+        assert second["user_content_blocks"][:2] == BLOCKS
+        assert len(second["user_content_blocks"]) == 3
+        note = second["user_content_blocks"][2]
+        assert set(note) == {"type", "text"} and "wrong_answer" in note["text"]
+        assert first["prompt"] == second["prompt"] == ""
+
+    def test_the_cost_prices_the_cache_tokens(self, fake_provider):
+        """medium -> claude-sonnet-5 at $2 / $10 per MTok: a write is 1.25x
+        input ($2.50), a read 0.1x ($0.20), both on top of the uncached
+        input_tokens."""
+        fake_provider.result = ProviderResult(
+            text='{"a": 1}', input_tokens=100, output_tokens=10,
+            cache_write_tokens=1000, cache_read_tokens=0,
+        )
+        write = services.complete("", "medium", user_content_blocks=BLOCKS)
+        fake_provider.result = ProviderResult(
+            text='{"a": 1}', input_tokens=100, output_tokens=10,
+            cache_write_tokens=0, cache_read_tokens=1000,
+        )
+        read = services.complete("", "medium", user_content_blocks=BLOCKS)
+        assert write["usage"]["cost_usd"] == pytest.approx(
+            (100 * 2 + 1000 * 2.5 + 10 * 10) / 1_000_000)
+        assert read["usage"]["cost_usd"] == pytest.approx(
+            (100 * 2 + 1000 * 0.2 + 10 * 10) / 1_000_000)

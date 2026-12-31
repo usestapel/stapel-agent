@@ -143,6 +143,19 @@ class LlmProvider(ABC):
     # value the backend cannot steer keeps the flag honest.
     supports_thinking: bool = False
 
+    # Backends that take the user turn as caller-made content blocks set
+    # this True AND accept the optional ``user_content_blocks`` kwarg in
+    # complete() (0.44.0). The blocks exist to carry ``cache_control``
+    # (prompt caching) to the vendor; a plain ``prompt`` string has nowhere
+    # to put it. Unlike ``max_tokens`` / ``thinking`` this is NOT dropped
+    # with a warning on a backend without it: flattening the blocks into
+    # one string would answer, but bill the shared prefix in full on every
+    # call - the cost the caller chose blocks to avoid. The service skips
+    # such a backend the way it skips one without ``supports_images``
+    # (reason "unsupported"), so pre-existing subclasses never see the
+    # kwarg.
+    supports_content_blocks: bool = False
+
     @classmethod
     def configuration_error(cls) -> str | None:
         """Why this backend cannot serve a call yet, or None if it can.
@@ -198,6 +211,7 @@ class LlmProvider(ABC):
         model: str,
         system_prompt: str | None = None,
         images: list | None = None,
+        user_content_blocks: list | None = None,
     ) -> ProviderResult:
         """Return the completion for *prompt*. Raise ProviderError on failure.
 
@@ -216,6 +230,12 @@ class LlmProvider(ABC):
         True, only as a keyword, only when the caller requested a value.
         A caller that measured quality with thinking off must be able to
         keep it off; without the field the provider's default applies.
+
+        ``user_content_blocks`` (a list of ``{"type": "text", "text",
+        "cache_control"?}`` dicts) is the user turn INSTEAD of *prompt*,
+        which is then ``""``: only ever passed when
+        ``supports_content_blocks`` is True, only as a keyword, only when
+        non-empty, never together with *images*.
         """
 
 

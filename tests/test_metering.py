@@ -200,9 +200,12 @@ class TestCostIsPersisted:
         # medium -> claude-sonnet-5 ($2/$10 per MTok); the fake reports
         # 10 in / 5 out, and "fake" is not an xAI-style provider so the
         # 2 reasoning tokens are already inside the completion count.
+        # 0.44.0: its 3 cache-write tokens (1.25x) and 1 cache-read token
+        # (0.1x) are billed on top of the 10 uncached ones:
+        # (10 + 3 * 1.25 + 1 * 0.1) * $2 + 5 * $10 = $77.70 per MTok.
         services.complete("p", "medium", provider="fake")
         row = PromptLog.objects.get()
-        assert row.cost_usd == Decimal("0.00007000")
+        assert row.cost_usd == Decimal("0.00007770")
 
     def test_cost_is_a_decimal_so_a_period_sums_exactly(self, fake_provider):
         from django.db.models import Sum
@@ -210,7 +213,7 @@ class TestCostIsPersisted:
         for _ in range(3):
             services.complete("p", "medium", provider="fake", skip_cache=True)
         total = PromptLog.objects.aggregate(t=Sum("cost_usd"))["t"]
-        assert total == Decimal("0.00021000")
+        assert total == Decimal("0.00023310")
 
     def test_an_unpriced_model_is_stored_as_unknown_not_as_free(
         self, fake_provider, settings, caplog
