@@ -48,6 +48,7 @@ class FakeProvider(LlmProvider):
     supports_max_tokens = True  # per-call cap tests route max_tokens through it
     supports_schema = True  # structured-output tests route a schema through it
     supports_thinking = True  # 0.43.0: thinking-steering tests route it through
+    supports_content_blocks = True  # 0.44.0: block (prompt-caching) tests route it through
 
     calls: list[dict] = []
     result = ProviderResult(text='{"answer": 42}')
@@ -73,7 +74,8 @@ class FakeProvider(LlmProvider):
         cls.responder = None
 
     def complete(self, *, prompt, model, system_prompt=None, images=None,
-                 max_tokens=None, schema=None, thinking=None):
+                 max_tokens=None, schema=None, thinking=None,
+                 user_content_blocks=None):
         cls = type(self)
         cls.calls.append(
             {
@@ -84,6 +86,7 @@ class FakeProvider(LlmProvider):
                 "max_tokens": max_tokens,
                 "schema": schema,
                 "thinking": thinking,
+                "user_content_blocks": user_content_blocks,
             }
         )
         if cls.error is not None:
@@ -97,6 +100,7 @@ class FakeProvider(LlmProvider):
                 max_tokens=max_tokens,
                 schema=schema,
                 thinking=thinking,
+                user_content_blocks=user_content_blocks,
             )
         return cls.result
 

@@ -544,6 +544,195 @@ class TestAnthropic:
         assert result.stop_reason is None
 
 
+#: Synthetic stand-ins for the check pass's two blocks.
+_CACHED_BLOCKS = [
+    {"type": "text", "text": "SHARED TRANSCRIPT", "cache_control": {"type": "ephemeral"}},
+    {"type": "text", "text": "QUESTION 1"},
+]
+
+
+class TestAnthropicContentBlocks:
+    """0.44.0: ``user_content_blocks`` is the content array on the wire."""
+
+    #: The same SDK fake TestAnthropic uses (one definition, not a copy).
+    _fake_sdk = TestAnthropic._fake_sdk
+
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, monkeypatch):
+        for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
+            monkeypatch.delenv(name, raising=False)
+
+    def test_blocks_go_on_the_wire_as_a_list_with_cache_control(
+        self, settings, monkeypatch
+    ):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        AnthropicProvider().complete(
+            prompt="", model="claude-sonnet-5", system_prompt="sys",
+            user_content_blocks=_CACHED_BLOCKS, schema={"type": "object"},
+            thinking="disabled",
+        )
+        kwargs = captured["create_kwargs"]
+        content = kwargs["messages"][0]["content"]
+        assert kwargs["messages"][0]["role"] == "user"
+        assert isinstance(content, list)
+        assert content == _CACHED_BLOCKS
+        assert content[0]["cache_control"] == {"type": "ephemeral"}
+        assert "cache_control" not in content[1]
+        # Everything else on the request is what it always was.
+        assert kwargs["system"] == "sys"
+        assert kwargs["thinking"] == {"type": "disabled"}
+        assert "output_config" in kwargs
+
+    def test_the_wire_blocks_are_copies(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        mine = [dict(b) for b in _CACHED_BLOCKS]
+        AnthropicProvider().complete(prompt="", model="m", user_content_blocks=mine)
+        sent = captured["create_kwargs"]["messages"][0]["content"]
+        assert sent[0] is not mine[0]
+        assert sent[0]["cache_control"] is not mine[0]["cache_control"]
+
+    def test_a_ttl_passes_through(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        blocks = [{"type": "text", "text": "T",
+                   "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
+        AnthropicProvider().complete(prompt="", model="m", user_content_blocks=blocks)
+        sent = captured["create_kwargs"]["messages"][0]["content"]
+        assert sent == blocks
+
+    def test_cache_usage_is_reported(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+
+        def cached(**kwargs):
+            usage = types.SimpleNamespace(
+                input_tokens=12, output_tokens=3,
+                cache_read_input_tokens=0, cache_creation_input_tokens=4096,
+            )
+            block = types.SimpleNamespace(type="text", text='{"a": 1}')
+            return types.SimpleNamespace(content=[block], usage=usage,
+                                         stop_reason="end_turn")
+
+        self._fake_sdk(monkeypatch, create=cached)
+        result = AnthropicProvider().complete(
+            prompt="", model="m", user_content_blocks=_CACHED_BLOCKS,
+        )
+        assert result.input_tokens == 12
+        assert result.cache_write_tokens == 4096
+        assert result.cache_read_tokens == 0
+
+    def test_blocks_and_images_are_mutually_exclusive(self, settings, monkeypatch):
+        from stapel_agent.images.base import ImageRef
+
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        with pytest.raises(ProviderError, match="mutually exclusive") as info:
+            AnthropicProvider().complete(
+                prompt="", model="m", user_content_blocks=_CACHED_BLOCKS,
+                images=[ImageRef(url="https://x/y.png")],
+            )
+        assert info.value.reason == "input"
+        assert "create_kwargs" not in captured
+
+    def test_blocks_and_a_prompt_are_mutually_exclusive(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        with pytest.raises(ProviderError, match="mutually exclusive") as info:
+            AnthropicProvider().complete(
+                prompt="p", model="m", user_content_blocks=_CACHED_BLOCKS,
+            )
+        assert info.value.reason == "input"
+        assert "create_kwargs" not in captured
+
+    @pytest.mark.parametrize(
+        "block",
+        [
+            {"type": "image", "source": {}},
+            {"type": "text"},
+            {"type": "text", "text": 7},
+            {"type": "text", "text": "x", "citations": True},
+            {"type": "text", "text": "x", "cache_control": {"type": "persistent"}},
+            {"type": "text", "text": "x", "cache_control": {"type": "ephemeral", "ttl": "10m"}},
+            {"type": "text", "text": "x", "cache_control": {"type": "ephemeral", "scope": "x"}},
+            {"type": "text", "text": "x", "cache_control": "ephemeral"},
+            "plain string",
+        ],
+    )
+    def test_a_malformed_block_is_refused_before_the_call(
+        self, settings, monkeypatch, block
+    ):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        with pytest.raises(ProviderError) as info:
+            AnthropicProvider().complete(
+                prompt="", model="m", user_content_blocks=[block],
+            )
+        assert info.value.reason == "input"
+        assert "create_kwargs" not in captured
+
+    def test_the_refusal_never_quotes_the_text(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        self._fake_sdk(monkeypatch)
+        with pytest.raises(ProviderError) as info:
+            AnthropicProvider().complete(
+                prompt="", model="m",
+                user_content_blocks=[{"type": "text", "text": "SECRET-MEETING-TEXT",
+                                      "cache_control": {"type": "bogus"}}],
+            )
+        assert "SECRET-MEETING-TEXT" not in str(info.value)
+
+    def test_a_shape_refusal_needs_no_credential(self, settings, monkeypatch):
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""}
+        with pytest.raises(ProviderError) as info:
+            AnthropicProvider().complete(
+                prompt="", model="m", user_content_blocks=[{"type": "image"}],
+            )
+        assert info.value.reason == "input"
+
+    def test_no_blocks_keeps_the_string_content(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"ANTHROPIC_API_KEY": "sk-ant-test"}
+        captured = self._fake_sdk(monkeypatch)
+        AnthropicProvider().complete(prompt="p", model="m", user_content_blocks=None)
+        assert captured["create_kwargs"]["messages"] == [{"role": "user", "content": "p"}]
+
+
+class TestOtherProvidersRefuseContentBlocks:
+    """0.44.0: the service never routes blocks to these (their
+    supports_content_blocks is False); a direct call is refused plainly."""
+
+    def test_capability_flags(self):
+        assert LlmProvider.supports_content_blocks is False
+        assert AnthropicProvider.supports_content_blocks is True
+        assert OpenAICompatProvider.supports_content_blocks is False
+        assert ClaudeCodeCLIProvider.supports_content_blocks is False
+
+    def test_openai_compat_refuses_blocks(self, settings, monkeypatch):
+        settings.STAPEL_AGENT = {"OPENAI_COMPAT_BASE_URL": "https://api.example.test/v1"}
+
+        def no_network(*args, **kwargs):  # pragma: no cover - must not run
+            raise AssertionError("no request may be sent")
+
+        monkeypatch.setattr("requests.post", no_network)
+        with pytest.raises(ProviderError, match="only supported by the anthropic") as info:
+            OpenAICompatProvider().complete(
+                prompt="", model="gpt-x", user_content_blocks=_CACHED_BLOCKS,
+            )
+        assert info.value.reason == "input"
+
+    def test_claude_cli_refuses_blocks(self, monkeypatch):
+        def no_cli(*args, **kwargs):  # pragma: no cover - must not run
+            raise AssertionError("the CLI may not be spawned")
+
+        monkeypatch.setattr(subprocess, "run", no_cli)
+        with pytest.raises(ProviderError, match="only supported by the anthropic") as info:
+            ClaudeCodeCLIProvider().complete(
+                prompt="", model="sonnet", user_content_blocks=_CACHED_BLOCKS,
+            )
+        assert info.value.reason == "input"
+
+
 class TestProviderBaseThinking:
     """0.43.0: supports_thinking is the capability flag; the services layer
     uses it, not an isinstance / hasattr guess, to decide whether to forward

@@ -87,6 +87,21 @@ def test_contract_matches_the_code(name):
     )
 
 
+def test_the_committed_complete_contract_carries_content_blocks():
+    """0.44.0, pinned on the FILE: it is what validates a caller, so a
+    regenerated file that lost the field would refuse every block request
+    with "additional properties" while functions.py still showed it."""
+    committed = _contract_files()["llm.complete"]
+    assert "user_content_blocks" in committed["properties"]
+    assert committed["required"] == ["model"]
+    assert committed["oneOf"] == [
+        {"required": ["prompt"]}, {"required": ["user_content_blocks"]},
+    ]
+    assert committed["not"] == {"required": ["images", "user_content_blocks"]}
+    block = committed["properties"]["user_content_blocks"]["items"]
+    assert block["properties"]["cache_control"]["properties"]["ttl"]["enum"] == ["5m", "1h"]
+
+
 @pytest.mark.parametrize("name", sorted(_in_code_schemas()))
 def test_every_function_has_a_contract(name):
     assert name in _contract_files(), (

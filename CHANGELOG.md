@@ -3,6 +3,45 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.44.0] — 2026-12-31
+
+- **Prompt caching through `llm.complete`: `user_content_blocks`.** The
+  user turn can now be sent as a list of Anthropic text content blocks,
+  `{"type": "text", "text", "cache_control"?: {"type": "ephemeral",
+  "ttl"?: "5m" | "1h"}}`, passed to the Messages API as the content array.
+  Until now the only field was `prompt: str`, so a caller with a shared
+  prefix had nowhere to put `cache_control` and paid the full prefix on
+  every call: seven questions about one 49K-token transcript bought the
+  transcript seven times, about three times what the same calls cost with
+  the marker. Exactly one of `prompt` / `user_content_blocks`
+  (the contract says so with `oneOf`), never together with `images`
+  (`not`). `services.complete` / `complete_json` take the same
+  `user_content_blocks=` keyword; a revision of a block request appends its
+  rejection note as one more block, so the cached prefix is untouched.
+- **Only a provider with `supports_content_blocks` serves it** — the
+  `anthropic` provider, which checks every block (text only, `cache_control`
+  `ephemeral` with an optional `5m` / `1h` ttl) before the call. Any other
+  provider is skipped as `unsupported`, exactly as one without
+  `supports_images` is, so pre-existing provider subclasses never see the
+  keyword and a chain without the capability fails as `config`. The
+  `openai-compat` and `claude-code` adapters refuse the keyword with
+  `reason="input"` if called with it directly. Block calls bypass the
+  text-keyed prompt cache; the checkpoint key covers the blocks, markers
+  included (a prompt-string call keeps exactly the key it had); the ledger
+  row's `prompt` holds the blocks' texts and `metadata.user_content_blocks`
+  the counts.
+- **Cache tokens are priced, not only recorded.** `cost_usd` was computed
+  from `input_tokens` alone, which on the Messages API is the UNCACHED part,
+  so a cache write cost nothing in the ledger. `pricing.estimate_cost` /
+  `cost_fields` take `cache_read_tokens` / `cache_write_tokens`: writes at
+  1.25x the input price, reads at 0.1x — 0.05x on Sonnet 5.5 / Opus 5.5 and
+  0.025x on Fable 5.1 / Mythos 5.1 (`cache_read_multiplier` on their rows) —
+  and a prompt-length tier (Haiku 5.5 above 100K) is chosen by the whole
+  prompt, cache included (prompt-caching price table, fetched 2026-12-31).
+  A 1-hour write (2x) is still priced as a 5-minute one: the provider
+  result carries one write total. Rows that recorded cache tokens now cost
+  more than the same tokens did on 0.43.0, which is the correction.
+
 ## [0.43.0] — 2026-12-29
 
 - **Steer a reasoning model's thinking budget, tell a cut answer from an

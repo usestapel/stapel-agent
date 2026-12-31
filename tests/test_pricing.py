@@ -8,6 +8,8 @@ on.
 import pytest
 
 from stapel_agent.pricing import (
+    CACHE_READ_MULTIPLIER,
+    CACHE_WRITE_MULTIPLIER,
     PRICES_USD_PER_MTOK,
     USD_PER_TICK,
     billed_output_tokens,
@@ -20,8 +22,14 @@ from stapel_agent.pricing import (
 class TestTable:
     def test_every_price_has_both_directions(self):
         for model, prices in PRICES_USD_PER_MTOK.items():
-            assert set(prices) - {"long_context"} == {"input", "output"}, model
+            assert set(prices) - {"long_context", "cache_read_multiplier"} == {
+                "input", "output"
+            }, model
             assert prices["input"] > 0 and prices["output"] > 0, model
+            multiplier = prices.get("cache_read_multiplier")
+            if multiplier is not None:
+                # An exception to the standard 0.1x is a DISCOUNT on it.
+                assert 0 < multiplier < CACHE_READ_MULTIPLIER, model
             tier = prices.get("long_context")
             if tier is not None:
                 assert set(tier) == {"above", "input", "output"}, model
@@ -684,3 +692,95 @@ class TestHaiku55LongContextTier:
                           input_tokens=1_000, output_tokens=1_000)
         assert out["cost_basis"] == "pricing_estimate"
         assert out["cost_usd"] == pytest.approx(0.0006)
+
+
+class TestPromptCacheTokens:
+    """0.44.0: cache writes and reads are billed ON TOP of the uncached
+    ``input_tokens`` (the Messages API's accounting). Numbers from the
+    prompt-caching price table, fetched 2026-12-31:
+    https://platform.claude.com/docs/en/build-with-claude/prompt-caching.md
+    """
+
+    def test_the_published_multipliers(self):
+        assert CACHE_WRITE_MULTIPLIER == 1.25
+        assert CACHE_READ_MULTIPLIER == 0.1
+
+    def test_no_cache_tokens_costs_what_it_always_did(self):
+        assert estimate_cost("claude-sonnet-5", 1_000_000, 1_000_000) == pytest.approx(12.0)
+        assert estimate_cost(
+            "claude-sonnet-5", 1_000_000, 1_000_000,
+            cache_read_tokens=0, cache_write_tokens=0,
+        ) == pytest.approx(12.0)
+
+    @pytest.mark.parametrize(
+        "model, write_per_mtok, read_per_mtok",
+        [
+            # (model, 5m cache write $/MTok, cache hit $/MTok) as published.
+            ("claude-sonnet-5", 2.50, 0.20),
+            ("claude-sonnet-5-5", 2.50, 0.10),
+            ("claude-opus-5-5", 5.00, 0.20),
+            ("claude-opus-5", 6.25, 0.50),
+            ("claude-fable-5-1", 12.50, 0.25),
+            ("claude-mythos-5-1", 12.50, 0.25),
+            ("claude-fable-5", 12.50, 1.00),
+            ("claude-haiku-4-5", 1.25, 0.10),
+            # A million cached tokens is a prompt over 100K: the long tier.
+            ("claude-haiku-5-5", 0.625, 0.05),
+        ],
+    )
+    def test_a_million_written_or_read_costs_the_published_price(
+        self, model, write_per_mtok, read_per_mtok
+    ):
+        assert estimate_cost(model, 0, 0, cache_write_tokens=1_000_000) == pytest.approx(
+            write_per_mtok)
+        assert estimate_cost(model, 0, 0, cache_read_tokens=1_000_000) == pytest.approx(
+            read_per_mtok)
+
+    def test_the_check_press_that_motivated_it(self):
+        """Seven calls on one 49,180-token transcript, Sonnet 5: one write, six
+        reads, a few hundred uncached question tokens each. The ledger used to
+        price the six reads and the write at $0 - only input_tokens counted."""
+        prefix, question, answer = 49_180, 300, 60
+        first = estimate_cost("claude-sonnet-5", question, answer,
+                              cache_write_tokens=prefix)
+        rest = estimate_cost("claude-sonnet-5", question, answer,
+                             cache_read_tokens=prefix)
+        assert first == pytest.approx((300 * 2 + 49_180 * 2.5 + 60 * 10) / 1e6)
+        assert rest == pytest.approx((300 * 2 + 49_180 * 0.2 + 60 * 10) / 1e6)
+        uncached_seven = 7 * estimate_cost("claude-sonnet-5", prefix + question, answer)
+        assert first + 6 * rest < 0.35 * uncached_seven
+
+    def test_a_long_prompt_tier_counts_the_cached_part(self):
+        """Haiku 5.5's 100K tier is chosen by the WHOLE prompt: "cache reads and
+        cache writes count toward a request's prompt length"."""
+        cost = estimate_cost("claude-haiku-5-5", 1_000, 100,
+                             cache_read_tokens=150_000)
+        assert cost == pytest.approx((1_000 * 0.5 + 150_000 * 0.05 + 100 * 2.5) / 1e6)
+        short = estimate_cost("claude-haiku-5-5", 1_000, 100, cache_read_tokens=50_000)
+        assert short == pytest.approx((1_000 * 0.1 + 50_000 * 0.01 + 100 * 0.5) / 1e6)
+
+    def test_cost_fields_threads_the_cache_tokens(self):
+        out = cost_fields(model="claude-sonnet-5", provider="anthropic",
+                          input_tokens=100, output_tokens=10,
+                          cache_read_tokens=1_000, cache_write_tokens=2_000)
+        assert out["cost_basis"] == "pricing_estimate"
+        assert out["cost_usd"] == pytest.approx(
+            (100 * 2 + 2_000 * 2.5 + 1_000 * 0.2 + 10 * 10) / 1e6)
+
+    def test_a_reported_charge_still_wins(self):
+        out = cost_fields(model="claude-sonnet-5", provider="xai",
+                          input_tokens=100, output_tokens=10,
+                          cache_write_tokens=2_000, cost_in_usd_ticks=10_000)
+        assert out["cost_basis"] == "provider_ticks"
+        assert out["cost_usd"] == pytest.approx(10_000 * USD_PER_TICK)
+
+    def test_a_host_overlay_row_may_declare_its_read_rate(self):
+        extra = {"my-claude": {"input": 1.0, "output": 1.0, "cache_read_multiplier": 0.05}}
+        assert estimate_cost("my-claude", 0, 0, cache_read_tokens=1_000_000,
+                             extra_prices=extra) == pytest.approx(0.05)
+
+    def test_an_unknown_model_with_cache_tokens_is_still_unknown(self):
+        assert estimate_cost("no-such-model", 0, 0, cache_write_tokens=1_000) == 0.0
+        assert cost_fields(model="no-such-model", provider="anthropic",
+                           input_tokens=0, output_tokens=0,
+                           cache_write_tokens=1_000)["cost_basis"] == "unpriced"

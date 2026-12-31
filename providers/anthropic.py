@@ -86,6 +86,9 @@ class AnthropicProvider(LlmProvider):
     supports_max_tokens = True
     supports_schema = True
     supports_thinking = True
+    #: 0.44.0: ``user_content_blocks`` goes on the wire as the user turn's
+    #: content array, ``cache_control`` and all (prompt caching).
+    supports_content_blocks = True
 
     #: Accepted ``thinking`` values, mapped to the wire ``thinking.type``.
     #: ``"disabled"`` turns the model's thinking off; ``"adaptive"`` lets
@@ -120,7 +123,24 @@ class AnthropicProvider(LlmProvider):
         max_tokens: int | None = None,
         schema: dict | None = None,
         thinking: str | None = None,
+        user_content_blocks: list | None = None,
     ) -> ProviderResult:
+        # The request's own shape is checked before any credential or SDK:
+        # a malformed request is refused the same way on every deployment.
+        blocks = None
+        if user_content_blocks:
+            if images:
+                raise ProviderError(
+                    "images and user_content_blocks are mutually exclusive",
+                    provider=self.name, reason="input",
+                )
+            if prompt:
+                raise ProviderError(
+                    "prompt and user_content_blocks are mutually exclusive — "
+                    "the blocks ARE the user turn",
+                    provider=self.name, reason="input",
+                )
+            blocks = _text_blocks(user_content_blocks)
         api_key = agent_settings.ANTHROPIC_API_KEY
         auth_token = agent_settings.ANTHROPIC_AUTH_TOKEN
         if not (api_key or auth_token):
@@ -140,10 +160,15 @@ class AnthropicProvider(LlmProvider):
 
         client = anthropic.Anthropic(**_client_kwargs(api_key, auth_token))
         model = resolve_model(client, model, agent_settings.ANTHROPIC_BASE_URL)
-        if images:
+        if blocks is not None:
+            # Prompt caching: the caller's blocks are the content array, so a
+            # block's cache_control marks the end of a cacheable prefix
+            # (tools -> system -> messages, up to and including that block).
+            content: list | str = blocks
+        elif images:
             # Vision: image content blocks first, the text prompt last —
             # the Anthropic-recommended ordering.
-            content: list | str = [_image_block(img) for img in images]
+            content = [_image_block(img) for img in images]
             content.append({"type": "text", "text": prompt})
         else:
             content = prompt
@@ -238,6 +263,58 @@ def _client_kwargs(api_key: str, auth_token: str) -> dict:
     if base_url:
         kwargs["base_url"] = base_url
     return kwargs
+
+
+#: What a caller-made block may carry. Anything else (an image block, a
+#: ``citations`` key, a ``ttl`` the API does not list) is refused here rather
+#: than sent: the vendor's 400 would arrive after a network round trip and
+#: name a field the caller never knew this package forwarded.
+_BLOCK_KEYS = frozenset({"type", "text", "cache_control"})
+_CACHE_CONTROL_KEYS = frozenset({"type", "ttl"})
+_CACHE_TTLS = frozenset({"5m", "1h"})
+
+
+def _text_blocks(blocks) -> list[dict]:
+    """Checked copies of ``user_content_blocks``, in order.
+
+    A new dict per block (and per ``cache_control``) so nothing the SDK or a
+    retry does to the request can reach the caller's objects. The errors name
+    the index and the key, never the text: a block is customer content.
+    """
+    from collections.abc import Mapping
+
+    def refuse(message: str):
+        return ProviderError(message, provider="anthropic", reason="input")
+
+    if not isinstance(blocks, (list, tuple)):
+        raise refuse("user_content_blocks must be a list of text blocks")
+    out: list[dict] = []
+    for i, block in enumerate(blocks):
+        if not isinstance(block, Mapping):
+            raise refuse(f"user_content_blocks[{i}] is not an object")
+        unknown = sorted(set(block) - _BLOCK_KEYS)
+        if unknown:
+            raise refuse(f"user_content_blocks[{i}] has unsupported keys {unknown}")
+        if block.get("type") != "text":
+            raise refuse(f"user_content_blocks[{i}].type must be 'text'")
+        if not isinstance(block.get("text"), str):
+            raise refuse(f"user_content_blocks[{i}].text must be a string")
+        copy = {"type": "text", "text": block["text"]}
+        marker = block.get("cache_control")
+        if marker is not None:
+            if (
+                not isinstance(marker, Mapping)
+                or marker.get("type") != "ephemeral"
+                or set(marker) - _CACHE_CONTROL_KEYS
+                or ("ttl" in marker and marker["ttl"] not in _CACHE_TTLS)
+            ):
+                raise refuse(
+                    f"user_content_blocks[{i}].cache_control must be "
+                    "{'type': 'ephemeral'} with an optional ttl '5m' or '1h'"
+                )
+            copy["cache_control"] = dict(marker)
+        out.append(copy)
+    return out
 
 
 def _image_block(img) -> dict:

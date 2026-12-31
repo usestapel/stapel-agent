@@ -6,8 +6,14 @@ without a provenance line is a number someone remembered, and model prices
 move. An unknown model returns 0.0 with a warning rather than a guess — a
 fabricated cost is worse than a missing one, because it gets summed.
 
-TWO WAYS THE OBVIOUS COUNT IS WRONG
------------------------------------
+THREE WAYS THE OBVIOUS COUNT IS WRONG
+-------------------------------------
+**Cached prompt tokens** (0.44.0). On the Messages API ``input_tokens`` is
+only the UNCACHED part of the prompt; cache writes and reads are reported
+beside it and billed at their own multiples of the input price. Pricing
+``input_tokens`` alone stated a cached call at a fraction of its invoice, and
+a cache write as free (see ``CACHE_WRITE_MULTIPLIER``).
+
 **Reasoning tokens.** They are billed, and providers disagree about whether
 they are already inside the completion count. The measured finding, carried
 over verbatim from the harness:
@@ -42,14 +48,15 @@ logger = logging.getLogger(__name__)
 # (the docs.claude.com URL now 302s there) fetched 21 Aug 2026
 # {model_id: {"input": USD/MTok, "output": USD/MTok}}
 #
-# Base input/output only. Deliberately NOT modelled here, because each is a
-# multiplier on a request shape this facade does not choose: cache
-# writes/reads (1.25x/2x/0.1x — the cache token columns are recorded, the
-# multiplier is not applied), the Batch API's 50% discount, the
-# ``inference_geo="us"`` 1.1x, and fast mode on Opus 5 / 4.8 ($10/$50). A row
-# whose call used one of those is under-counted, and honestly so: this is
-# ``pricing_estimate``, and ``provider_ticks`` beats it whenever the provider
-# reports its own charge.
+# Base input/output, plus (0.44.0) prompt caching: see CACHE_WRITE_MULTIPLIER
+# below; a row whose model reads its cache at another rate than the standard
+# 0.1x carries ``cache_read_multiplier``. Deliberately NOT modelled here,
+# because each is a multiplier on a request shape this facade does not
+# choose: the 1-hour cache write (2x — priced as a 5-minute one, see below),
+# the Batch API's 50% discount, the ``inference_geo="us"`` 1.1x, and fast mode
+# on Opus 5 / 4.8 ($10/$50). A row whose call used one of those is
+# under-counted, and honestly so: this is ``pricing_estimate``, and
+# ``provider_ticks`` beats it whenever the provider reports its own charge.
 PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
     # Claude Sonnet 5 — released 30 Jun 2026 at an introductory $2/$10 per
     # MTok "through 31 Aug 2026", with $3/$15 scheduled for 1 Sep 2026.
@@ -73,10 +80,14 @@ PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
         "input": 0.1, "output": 0.5,
         "long_context": {"above": 100_000, "input": 0.5, "output": 2.5},
     },
-    "claude-sonnet-5-5": {"input": 2.0, "output": 10.0},
-    "claude-opus-5-5": {"input": 4.0, "output": 20.0},
-    "claude-fable-5-1": {"input": 10.0, "output": 50.0},
-    "claude-mythos-5-1": {"input": 10.0, "output": 50.0},
+    # Cache hits on these four bill BELOW the standard 0.1x: 0.05x on Sonnet
+    # 5.5 / Opus 5.5, 0.025x on Fable 5.1 / Mythos 5.1 (footnotes 1-2 of the
+    # prompt-caching price table, fetched 31 Dec 2026). A flat 0.1x would
+    # state their reads at two and four times the invoice.
+    "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read_multiplier": 0.05},
+    "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cache_read_multiplier": 0.05},
+    "claude-fable-5-1": {"input": 10.0, "output": 50.0, "cache_read_multiplier": 0.025},
+    "claude-mythos-5-1": {"input": 10.0, "output": 50.0, "cache_read_multiplier": 0.025},
     # Fable/Mythos 5 — the top tier, and the reason an unpriced row is worth
     # shouting about: at 5x Opus, one silently-zero month is real money.
     "claude-fable-5": {"input": 10.0, "output": 50.0},
@@ -152,6 +163,28 @@ PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
     "x-ai/grok-4.6": {"input": 2.0, "output": 6.0},
     "x-ai/grok-4.3": {"input": 1.25, "output": 2.5},
 }
+
+# --- Prompt caching -----------------------------------------------------
+# verified https://platform.claude.com/docs/en/build-with-claude/prompt-caching.md
+# (section "Pricing"), fetched 31 Dec 2026: "Cache write tokens with a
+# 5-minute TTL are 1.25 times the base input tokens price", "with a 1-hour
+# TTL are 2 times", "Cache read tokens are 0.1 times the base input tokens
+# price (see the table footnote for per-model exceptions)" - the exceptions
+# are the rows above with ``cache_read_multiplier``.
+#
+# The token columns follow the Messages API's accounting: ``input_tokens`` is
+# the UNCACHED part of the prompt and the two cache columns come on top of it
+# (``usage.cache_creation_input_tokens`` / ``cache_read_input_tokens``). A
+# provider that reports cache columns must keep that meaning; the
+# OpenAI-dialect adapter reports none.
+#
+# One write rate, the 5-minute one: ProviderResult carries a single
+# cache_write_tokens total. A call that asked for ``ttl: "1h"`` (2x) is
+# under-counted by 0.75x of base input per written token, honestly so (the
+# API does report the split, ``usage.cache_creation.ephemeral_1h_input_tokens``;
+# carrying it through is follow-up work, and no caller sets 1h today).
+CACHE_WRITE_MULTIPLIER = 1.25
+CACHE_READ_MULTIPLIER = 0.1
 
 
 # --- Embeddings ---------------------------------------------------------
@@ -288,6 +321,8 @@ def estimate_cost(
     *,
     base_url: str | None = None,
     extra_prices: dict | None = None,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
 ) -> float:
     """Estimate USD cost for a completion.
 
@@ -298,15 +333,31 @@ def estimate_cost(
     :func:`_normalize_model` strip a vendor prefix (e.g. "x-ai/grok-4.5")
     only on a known aggregator. *extra_prices* is the host's
     ``COMPLETION_PRICES`` overlay, checked first.
+
+    *cache_read_tokens* / *cache_write_tokens* (0.44.0) are billed ON TOP of
+    *tokens_in*, the uncached part: writes at :data:`CACHE_WRITE_MULTIPLIER`,
+    reads at the row's ``cache_read_multiplier`` (default
+    :data:`CACHE_READ_MULTIPLIER`), both times the tier's input price. On a
+    model priced by prompt length the tier is chosen by the WHOLE prompt,
+    cache reads and writes included (same docs page: "cache reads and cache
+    writes count toward a request's prompt length").
     """
     prices = _completion_prices(model, base_url, extra_prices)
     if not prices:
         logger.warning("pricing: unknown model %r -> cost_usd=0.0", model)
         return 0.0
+    cache_read = int(cache_read_tokens or 0)
+    cache_write = int(cache_write_tokens or 0)
+    read_multiplier = prices.get("cache_read_multiplier", CACHE_READ_MULTIPLIER)
     long_context = prices.get("long_context")
-    if long_context and tokens_in > long_context["above"]:
+    if long_context and tokens_in + cache_read + cache_write > long_context["above"]:
         prices = long_context
-    return (tokens_in * prices["input"] + tokens_out * prices["output"]) / 1_000_000
+    billed_in = (
+        tokens_in
+        + cache_write * CACHE_WRITE_MULTIPLIER
+        + cache_read * read_multiplier
+    )
+    return (billed_in * prices["input"] + tokens_out * prices["output"]) / 1_000_000
 
 
 def is_priced(
@@ -343,6 +394,8 @@ def cost_fields(
     cost_in_usd_ticks: int | None = None,
     base_url: str | None = None,
     extra_prices: dict | None = None,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
 ) -> dict:
     """The cost view of one completion.
 
@@ -351,8 +404,8 @@ def cost_fields(
     table was used, and ``unpriced`` when neither was available — that last one
     exists so an unknown model is visible as unknown instead of as free.
 
-    *base_url* and *extra_prices* pass straight through to
-    :func:`estimate_cost` / :func:`is_priced` — see those for what each does.
+    *base_url*, *extra_prices* and the two cache counts pass straight through
+    to :func:`estimate_cost` / :func:`is_priced` — see those for what each does.
     """
     billed_out = billed_output_tokens(provider, output_tokens, thinking_tokens)
     actual = (
@@ -371,6 +424,8 @@ def cost_fields(
         "cost_usd": actual if actual is not None else estimate_cost(
             model, int(input_tokens or 0), billed_out,
             base_url=base_url, extra_prices=extra_prices,
+            cache_read_tokens=cache_read_tokens,
+            cache_write_tokens=cache_write_tokens,
         ),
         "cost_basis": basis,
     }
@@ -424,6 +479,8 @@ def embedding_cost_fields(
 
 
 __all__ = [
+    "CACHE_READ_MULTIPLIER",
+    "CACHE_WRITE_MULTIPLIER",
     "EMBEDDING_PRICES_USD_PER_MTOK",
     "PRICES_USD_PER_MTOK",
     "USD_PER_TICK",

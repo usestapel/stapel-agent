@@ -116,10 +116,51 @@ IMAGE_ITEM_SCHEMA = {
     "additionalProperties": False,
 }
 
+#: One entry of ``user_content_blocks``: an Anthropic Messages API text
+#: content block, passed to the vendor as it is. ``cache_control`` is the
+#: point of the field - a plain ``prompt`` string has nowhere to carry it,
+#: so the shared prefix (a meeting's transcript asked several questions) was
+#: billed in full on every call. No ``ttl`` is the API's 5-minute default.
+CONTENT_BLOCK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "type": {"type": "string", "enum": ["text"]},
+        "text": {"type": "string"},
+        "cache_control": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string", "enum": ["ephemeral"]},
+                "ttl": {"type": "string", "enum": ["5m", "1h"]},
+            },
+            "required": ["type"],
+            "additionalProperties": False,
+        },
+    },
+    "required": ["type", "text"],
+    "additionalProperties": False,
+}
+
 COMPLETE_SCHEMA = {
     "type": "object",
     "properties": {
-        "prompt": {"type": "string", "description": "The user prompt."},
+        "prompt": {
+            "type": "string",
+            "description": "The user prompt. Exactly one of prompt / "
+            "user_content_blocks.",
+        },
+        "user_content_blocks": {
+            "type": "array",
+            "minItems": 1,
+            "items": CONTENT_BLOCK_SCHEMA,
+            "description": "The user turn as Anthropic text content blocks, "
+            "sent verbatim, so a block's cache_control reaches the API "
+            "(prompt caching: a prefix shared by several calls is billed in "
+            "full once and at the cache-read rate after). Instead of prompt, "
+            "never with it, and not with images. Only providers with "
+            "supports_content_blocks (the anthropic provider) serve it; any "
+            "other declines the call. The checkpoint key covers the blocks, "
+            "cache_control included.",
+        },
         "model": {
             "type": "string",
             "enum": ["small", "medium", "large", "xlarge"],
@@ -193,7 +234,13 @@ COMPLETE_SCHEMA = {
         },
         **ATTRIBUTION_PROPERTIES,
     },
-    "required": ["prompt", "model"],
+    "required": ["model"],
+    # Exactly one way to say what the user turn is (0.44.0). Both at once
+    # would leave the provider to pick one and drop the other silently.
+    "oneOf": [{"required": ["prompt"]}, {"required": ["user_content_blocks"]}],
+    # Images ride in the content array the provider builds around a TEXT
+    # prompt; merging them into caller-made blocks is not specified yet.
+    "not": {"required": ["images", "user_content_blocks"]},
     "additionalProperties": False,
 }
 
@@ -229,6 +276,8 @@ def llm_complete(payload: dict) -> dict:
     is an opaque caller tag (multi-role pipelines address
     providers/observability by it) and is ignored here; ``max_tokens`` is
     a per-call output-token cap overriding the configured ``MAX_TOKENS``.
+    ``user_content_blocks`` (0.44.0) replaces ``prompt`` with a list of
+    text blocks that keep their ``cache_control`` (exactly one of the two).
     Returns ``{"status": "ok"|"failure",
     "result"?: object, "comment"?: str, "reason"?: str, "usage"?: {...}}``.
     """
@@ -243,7 +292,7 @@ def llm_complete(payload: dict) -> dict:
         return {"status": "failure", "reason": f"Invalid image payload: {exc}"}
 
     return services.complete_json(
-        payload["prompt"],
+        payload.get("prompt") or "",
         payload["model"],
         system_prompt=payload.get("system_prompt"),
         provider=payload.get("provider"),
@@ -252,6 +301,7 @@ def llm_complete(payload: dict) -> dict:
         schema=payload.get("schema"),
         idempotency_key=payload.get("idempotency_key"),
         thinking=payload.get("thinking"),
+        user_content_blocks=payload.get("user_content_blocks"),
         **_identity_kwargs(payload),
     )
 
