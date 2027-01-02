@@ -60,6 +60,9 @@ NO_ENV = (
     "DEFAULT_STT_PROVIDER",
     "STT_FALLBACK_CHAIN",
     "STT_LANGUAGE_ROUTES",
+    # The fallbacks of an explicitly pinned provider decide which adapter serves
+    # a pinned call, the same class of decision as the two routing keys above.
+    "STT_EXPLICIT_FALLBACKS",
     # An alias picks WHICH route (and therefore which adapter) a call
     # takes, so it belongs beside the routes it feeds, not in a shell.
     "STT_LANGUAGE_ALIASES",
@@ -220,6 +223,14 @@ agent_settings = AppSettings(
         # Brazilian Portuguese separately, which the old region-stripping
         # lookup could not express.
         "STT_LANGUAGE_ROUTES": {},
+        # Fallbacks for an EXPLICITLY requested provider (the request's
+        # `provider`): {provider name: [fallback names]}. A listed provider is
+        # tried as [provider] + its fallbacks, with the same walk and the same
+        # record (provider_used, fallback_used, attempts) as a routed call. A
+        # provider NOT listed keeps its single-name chain, exactly as before
+        # 0.46.0, and STT_FALLBACK_CHAIN never applies to a pin. Settings only
+        # (NO_ENV): it decides which provider serves a pinned call.
+        "STT_EXPLICIT_FALLBACKS": {},
         # Extra language codes this deployment's clients or providers use,
         # mapped onto a canonical one: {"cmn": "zh", "yue": "zh-HK"}. ISO
         # 639-3 has thousands of codes with no 639-1 equivalent and this

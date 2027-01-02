@@ -691,7 +691,9 @@ def provider_chain(provider: str | None = None) -> list[str]:
 
     Mirrors ``stt.router.select_chain``, deliberately: one fleet should
     not have two different answers to "which provider answers this, and
-    who answers when it cannot".
+    who answers when it cannot". The one STT-only rule is NOT mirrored:
+    ``STT_EXPLICIT_FALLBACKS`` (0.46.0) gives a pinned STT provider its
+    fallbacks, and a pinned text-LLM provider stays single-name.
 
     1. an explicit *provider* → that one alone, no fallback (a caller
        that pinned a provider is measuring it, and masking its failures
@@ -1506,7 +1508,11 @@ def stt_catalog() -> dict:
 
     Returns ``{"status": "ok", "providers": [entry, ...],
     "default_provider": str, "fallback_chain": [str],
-    "language_routes": {lang: [str]}}``. Each ``entry`` describes one
+    "language_routes": {lang: [str]}}``, and ``"explicit_fallbacks":
+    {pinned: [str]}`` only when ``STT_EXPLICIT_FALLBACKS`` holds a usable
+    pin (0.46.0; the router reads it through the same helper). An unset or
+    unusable setting gets the 0.45.0 payload, byte for byte. Each
+    ``entry`` describes one
     registered provider name::
 
         {"name": str, "available": bool, "model": str | None,
@@ -1550,7 +1556,7 @@ def stt_catalog() -> dict:
             }
         )
 
-    return {
+    catalogue = {
         "status": "ok",
         "providers": providers,
         "default_provider": agent_settings.DEFAULT_STT_PROVIDER,
@@ -1560,6 +1566,15 @@ def stt_catalog() -> dict:
             for lang, route in (agent_settings.STT_LANGUAGE_ROUTES or {}).items()
         },
     }
+    # 0.46.0: the one read the router uses too, so the catalogue shows what a
+    # pinned call walks. Echoed only when it holds a usable pin: an unset or
+    # unusable setting is answered exactly as before (the key is absent).
+    from .stt.router import explicit_fallbacks
+
+    explicit = explicit_fallbacks()
+    if explicit:
+        catalogue["explicit_fallbacks"] = explicit
+    return catalogue
 
 
 def _stt_cost(provider_name: str, language: str | None, duration_ms: int | None) -> dict:

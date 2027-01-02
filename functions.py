@@ -868,8 +868,10 @@ def llm_stt_catalog(payload: dict) -> dict:
     [{"name", "available", "model", "pinned_model", "supports_diarization",
     "supports_keyterms", "supported_languages", "cost_per_hour"}...],
     "default_provider": str,
-    "fallback_chain": [str], "language_routes": {lang: [str]}}``. ``model``
-    is each registration's effective model — the per-registration
+    "fallback_chain": [str], "language_routes": {lang: [str]}}``, with
+    ``"explicit_fallbacks": {pinned: [str]}`` only when the host set
+    ``STT_EXPLICIT_FALLBACKS`` (0.46.0). ``model`` is each registration's
+    effective model — the per-registration
     ``speech_model`` pin when set, else the provider's configured default;
     ``pinned_model`` flags which is which. Callers use this to discover
     which ``provider`` names ``llm.transcribe`` will accept and what each
