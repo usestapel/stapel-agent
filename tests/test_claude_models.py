@@ -125,11 +125,33 @@ class TestEffortLevels:
         ("claude-haiku-5-5", "medium"),
         ("claude-opus-5-5", "medium"),
         ("claude-fable-5-2", "high"),
+        ("claude-mythos-5-2", "high"),
         ("claude-sonnet-5-5", "high"),
         ("claude-opus-5", "high"),
     ])
     def test_default_effort(self, mid, default):
         assert _row(mid).default_effort == default
+
+
+class TestAliasesAndRetired:
+    """The two 4.5 aliases are documented on their own pages (read 2027-01-02)
+    and carry the facts of their snapshot; the retired Sonnet 4.5 is not verified."""
+
+    @pytest.mark.parametrize("alias,snapshot", [
+        ("claude-haiku-4-5", "claude-haiku-4-5-20251001"),
+        ("claude-opus-4-5", "claude-opus-4-5-20251101"),
+    ])
+    def test_alias_has_the_facts_of_its_snapshot(self, alias, snapshot):
+        import dataclasses
+
+        alias_row, snapshot_row = _row(alias), _row(snapshot)
+        assert alias_row.verified is True
+        assert dataclasses.replace(alias_row, id=snapshot) == snapshot_row
+
+    def test_retired_sonnet_4_5_is_not_verified_and_keeps_its_limits(self):
+        row = _row("claude-sonnet-4-5")
+        assert row.retired is True and row.verified is False
+        assert (row.context_window, row.max_output_tokens) == (200_000, 64_000)
 
 
 class TestRequestChecks:

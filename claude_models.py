@@ -20,12 +20,21 @@ https://platform.claude.com/llms-full.txt:
   section "Long requests" - the SDK refuses a non-streaming request whose
   ``max_tokens`` is over 21,333 (the anthropic SDK's own rule, 0.125.0 and
   2.25.0, checked in the SDK source).
+- https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions
+  (the 4.5 models have the aliases ``claude-haiku-4-5`` and ``claude-opus-4-5``,
+  each pointing at its dated snapshot), https://platform.claude.com/docs/en/models/haiku-4-5/overview
+  and https://platform.claude.com/docs/en/models/opus-4-5/overview (the
+  "Claude API alias" row, and the same context, output, thinking and default
+  effort as the snapshot), and https://platform.claude.com/docs/en/models/mythos-5-2/overview
+  (its "Default effort" and "Thinking" rows), all read 2027-01-02.
 - Prices are not here: ``pricing.py`` holds them, from
   https://platform.claude.com/docs/en/about-claude/pricing.
 
-A row marked ``verified=False`` was not fully read on those pages (an alias,
-or a retired model): its thinking and effort fields are not checked, only its
-max-output limit is, and its id is passed to the API as given.
+A row marked ``verified=False`` was not read on those pages: the retired
+Claude Sonnet 4.5. Its max-output limit is checked; its thinking and effort
+fields are not, and its id is passed to the API as given. An alias may point
+at a newer snapshot later; the aliases' facts are those of the snapshot the
+page named on 2027-01-02.
 
 Nothing here makes a network call. ``refusal`` answers the question "would
 the API answer this request 400?" for the combinations the pages name, so
@@ -108,8 +117,9 @@ MODELS: tuple[ClaudeModel, ...] = (
     ClaudeModel("claude-opus-4-5-20251101", _K200, 64_000, verified=True,
                 adaptive=False, thinking_off="disabled", effort_levels=_OPUS_45,
                 default_effort="high"),
-    # Alias of the snapshot above, not read on a page: max output only.
-    ClaudeModel("claude-opus-4-5", _K200, 64_000),
+    # Alias of the snapshot above: the Opus 4.5 overview's "Claude API alias" row.
+    ClaudeModel("claude-opus-4-5", _K200, 64_000, verified=True, adaptive=False,
+                thinking_off="disabled", effort_levels=_OPUS_45, default_effort="high"),
     # Sonnet.
     ClaudeModel("claude-sonnet-5-6", _M, 128_000, verified=True, adaptive=True,
                 effort_levels=_ALL_FIVE, default_effort="medium"),
@@ -120,6 +130,8 @@ MODELS: tuple[ClaudeModel, ...] = (
                 thinking_off="disabled", effort_levels=_ALL_FIVE, default_effort="high"),
     ClaudeModel("claude-sonnet-4-6", _M, 128_000, verified=True, adaptive=True,
                 thinking_off="disabled", effort_levels=_NO_XHIGH, default_effort="high"),
+    # Retired on the Claude API (Bedrock only): the overview gives its context
+    # and max output; its thinking and effort were not read, so not verified.
     ClaudeModel("claude-sonnet-4-5", _K200, 64_000, retired=True),
     # Haiku.
     ClaudeModel("claude-haiku-5-5", _M, 128_000, verified=True, adaptive=True,
@@ -127,8 +139,9 @@ MODELS: tuple[ClaudeModel, ...] = (
                 effort_levels=_ALL_FIVE, default_effort="medium"),
     ClaudeModel("claude-haiku-4-5-20251001", _K200, 64_000, verified=True,
                 adaptive=False, thinking_off="disabled", effort_levels=frozenset()),
-    # Alias of the snapshot above, not read on a page: max output only.
-    ClaudeModel("claude-haiku-4-5", _K200, 64_000),
+    # Alias of the snapshot above: the Haiku 4.5 overview's "Claude API alias" row.
+    ClaudeModel("claude-haiku-4-5", _K200, 64_000, verified=True, adaptive=False,
+                thinking_off="disabled", effort_levels=frozenset()),
 )
 
 _BY_ID = {row.id: row for row in MODELS}
