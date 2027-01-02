@@ -143,6 +143,13 @@ class LlmProvider(ABC):
     # value the backend cannot steer keeps the flag honest.
     supports_thinking: bool = False
 
+    # Backends that take an ``effort`` level (low / medium / high / xhigh / max)
+    # set this True AND accept the optional ``effort`` kwarg in complete()
+    # (0.45.0). The service passes it only to such a backend; for any other a
+    # requested level is ignored with a logged warning, as ``thinking`` is.
+    # Anthropic sends it as ``output_config.effort``.
+    supports_effort: bool = False
+
     # Backends that take the user turn as caller-made content blocks set
     # this True AND accept the optional ``user_content_blocks`` kwarg in
     # complete() (0.44.0). The blocks exist to carry ``cache_control``

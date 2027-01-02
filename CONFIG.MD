@@ -20,7 +20,7 @@ consuming project.
 
 | Key | Source | Purpose | Required | Default |
 |-----|--------|---------|----------|---------|
-| MODELS | env | size→model-name map for the default (Anthropic) providers (`small`/`medium`/`large`/`xlarge`). | no | claude-haiku-4-5 / claude-sonnet-5 / claude-opus-4-8 / claude-fable-5 |
+| MODELS | env | size→model-name map for the default (Anthropic) providers (`small`/`medium`/`large`/`xlarge`). A caller may pass an exact Claude model id from `claude_models.py` instead of a size (0.45.0). | no | claude-haiku-4-5 / claude-sonnet-5 / claude-opus-4-8 / claude-fable-5 |
 | PROVIDERS | env | overlay merged OVER the built-in provider registry (dotted paths); None/"" removes a name. | no | {} |
 | DEFAULT_PROVIDER | env | provider used when a request names none. | no | anthropic |
 | ANTHROPIC_API_KEY | vault | Anthropic SDK key (read lazily at call time). | no | (empty) |
@@ -34,7 +34,7 @@ consuming project.
 | OPENAI_COMPAT_MAX_TOKENS_PARAM | env | `max_tokens` or `max_completion_tokens` (OpenAI reasoning-era models reject `max_tokens`). | no | max_tokens |
 | CLI_BINARY | env | Claude Code CLI binary (opt-in provider). | no | claude |
 | CLI_TIMEOUT | env | CLI provider timeout, seconds. | no | 120 |
-| MAX_TOKENS | env | max output tokens per completion. | no | 4096 |
+| MAX_TOKENS | env | max output tokens per completion. Above 21,333 a call streams and collects the final message, because the SDK refuses a non-streaming request that large (0.45.0). | no | 4096 |
 | COMPLETION_PRICES | settings | Host rate card for completion models, USD per MTok, `{"<model>": {"input": ..., "output": ...}}`, merged over `pricing.PRICES_USD_PER_MTOK` and winning over it — a negotiated rate, or a price for a model the shipped table does not carry yet (e.g. a new aggregator SKU). An unlisted model is reported by `stapel_agent.W018`. `no_env`: a rate card is a claim about money and belongs in settings.py where a reviewer sees it. | no | {} |
 
 ### Speech-to-text (source: env / vault for keys)
@@ -118,3 +118,15 @@ paying for every retry.
 | CHECKPOINT_SURFACES | settings | which priced surfaces checkpoint, by name. `embed` is the one with a real trade behind it (cheapest call, biggest stored value). | no | [transcribe, diarize, complete, embed, rerank, generate_image] |
 | CHECKPOINT_TTL_SECONDS | settings | seconds a NON-audio checkpoint is resumable for. Deliberately short — a retry ladder's life, not a product cache's: a long window would silently turn the completion facade into the cache `CACHE_LOOKUP` leaves off. | no | 900 |
 | STT_RESULT_TTL_SECONDS | settings | seconds a transcribe/diarize checkpoint is resumable for. A week, because the input is a fixed stored file and re-running a pipeline should cost nothing. | no | 604800 |
+
+## Per-call fields of `llm.complete` (0.45.0)
+
+These are sent with each call, not read from settings. A host sets them, so they are listed here.
+
+| Field | Values | What the library does |
+|-------|--------|-----------------------|
+| `thinking` | `disabled`, `adaptive`, `between_tools` | `disabled` is sent as the value the model takes to turn thinking off: `between_tools` on claude-sonnet-5-5 (at effort `high` or lower), `disabled` on the older models. A model that cannot turn thinking off (claude-fable-5-2, claude-opus-5-5, ...) and a combination the docs answer with 400 are refused before the call. |
+| `effort` | `low`, `medium`, `high`, `xhigh`, `max` | Sent as `output_config.effort`; omitted, it is not on the wire. A level the model does not take is refused before the call. A backend without effort ignores it with a logged warning. |
+| `model` | a size, or an exact Claude id from `claude_models.py` | An exact id is used as given and recorded in the ledger's `model` column. Its size-ceiling rank is the size the host configured for that id, or the largest size when none does. |
+| `max_tokens` | up to the model's output limit | Above 21,333 the call streams and collects the final message; the result is the same. |
+| `stop_reason` | `refusal` | A declined request ends as the failure reason `refusal` (an input failure), and the provider chain stops. |

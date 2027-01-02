@@ -46,7 +46,7 @@ same name → environment variable → default. All keys are read **lazily at ca
 
 | Key | Default | What it customizes |
 |---|---|---|
-| `MODELS` | `{"small": "claude-haiku-4-5-20251001", "medium": "claude-sonnet-5", "large": "claude-opus-4-8", "xlarge": "claude-fable-5"}` | The size → model map every request goes through. |
+| `MODELS` | `{"small": "claude-haiku-4-5-20251001", "medium": "claude-sonnet-5", "large": "claude-opus-4-8", "xlarge": "claude-fable-5"}` | The size → model map every request goes through. A caller may pass an exact Claude model id from the model table (`claude_models.py`) in place of a size (0.45.0). |
 | `PROVIDERS` | `{}` | Overlay **merged over** `providers.BUILTIN_PROVIDERS` — see "LLM providers" below. Resolved lazily per request via `import_string` in `services.get_provider` (not `import_strings` — an unknown/broken entry degrades to `status: "failure"`, never an import-time crash). |
 | `DEFAULT_PROVIDER` | `"anthropic"` | Provider used when the request names none. |
 | `ANTHROPIC_API_KEY` | `""` | Anthropic SDK key (read lazily per call). |
@@ -649,7 +649,7 @@ the whole app (`gdpr.W012`):
 
 | Function | Payload | Returns |
 |---|---|---|
-| `llm.complete` | `{prompt, model: "small"\|"medium"\|"large"\|"xlarge", system_prompt?, provider?, images?: [{url} \| {data_b64, mime?}]}` — image entries are url or base64 only (schema-enforced oneOf; a raw `data` key is rejected) | Same dict as the HTTP response: `{status, result?, comment?, reason?, usage?}` |
+| `llm.complete` | `{prompt \| user_content_blocks, model: "small"\|"medium"\|"large"\|"xlarge" or an exact Claude id from the model table (`claude_models.py`, 0.45.0), system_prompt?, provider?, images?: [{url} \| {data_b64, mime?}], max_tokens?, schema?, thinking?: "disabled"\|"adaptive"\|"between_tools", effort?: "low"\|"medium"\|"high"\|"xhigh"\|"max"}` — image entries are url or base64 only (schema-enforced oneOf; a raw `data` key is rejected). 0.45.0: `effort` goes on the wire as `output_config.effort`; `disabled` is sent as the value that model takes to turn thinking off (`between_tools` on claude-sonnet-5-5); a combination the model answers with 400 is refused before the call, and a declined request ends as reason `refusal` | Same dict as the HTTP response: `{status, result?, comment?, reason?, usage?}` |
 | `llm.translate` | `{from_lang, to, entries: {key: text}}` (comm uses `from_lang`, not the HTTP wire key `from`) | `{status, result?: {key: translated}, reason?}` |
 | `llm.transcribe` | `{audio_url, language?, diarization?, provider?, timeout_seconds? (>= 1)}` — **URLs only, never raw audio bytes** (`additionalProperties: false` rejects `data`/`path` keys); byte/path refs exist only for in-process `services.transcribe(AudioRef(...))` callers | `{status, transcript?: NormalizedTranscript, provider_used?, model? (wire model, null when unknown), diar_model? (null: the STT model diarized), fallback_used?, reason?}` |
 | `llm.summarize` | `{text \| transcript: NormalizedTranscript-dict (exactly one, schema-enforced oneOf), language?, model?, provider?, idempotency_key?, purpose_guidance? (≤2000), purpose_label? (≤64), speaker_names? (bool)}` | `{status, summary?, usage?, speaker_name_guesses? + speaker_names? (only when asked), reason?}` |

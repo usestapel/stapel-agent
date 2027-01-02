@@ -15,7 +15,7 @@ import logging
 
 from stapel_core.comm import function
 
-from . import metering
+from . import claude_models, metering
 from .summary import PURPOSE_GUIDANCE_MAX_CHARS, PURPOSE_LABEL_MAX_CHARS
 
 logger = logging.getLogger(__name__)
@@ -163,8 +163,11 @@ COMPLETE_SCHEMA = {
         },
         "model": {
             "type": "string",
-            "enum": ["small", "medium", "large", "xlarge"],
-            "description": "Model size, mapped via STAPEL_AGENT['MODELS'].",
+            "enum": ["small", "medium", "large", "xlarge", *claude_models.EXACT_IDS],
+            "description": "A model size, mapped via STAPEL_AGENT['MODELS'], or "
+            "an exact Claude model id from the model table (0.45.0). An exact "
+            "id is held to the size the host configured for it, or to the "
+            "largest size when none does.",
         },
         "system_prompt": {
             "type": "string",
@@ -220,17 +223,29 @@ COMPLETE_SCHEMA = {
         },
         "thinking": {
             "type": "string",
-            "enum": ["disabled", "adaptive"],
+            "enum": ["disabled", "adaptive", "between_tools"],
             "description": "Steer a reasoning model's hidden thinking "
-            "budget. ``disabled`` pins it off (the model answers inside "
-            "``max_tokens`` with no thinking); ``adaptive`` lets the "
-            "model draw from the ``max_tokens`` budget as it needs — the "
-            "API default on models that think by default. Omitted leaves the "
-            "field off the wire entirely; a backend without "
-            "``supports_thinking`` ignores the value with a logged "
-            "warning (as unsupported ``max_tokens`` is). The checkpoint "
+            "budget. ``disabled`` turns thinking off (the model answers inside "
+            "``max_tokens`` with no thinking) and is sent as the value that "
+            "model accepts: ``between_tools`` on Claude Sonnet 5.5, which takes "
+            "it at effort ``high`` or lower. A model that cannot turn thinking "
+            "off is refused before the call. ``adaptive`` lets the model draw "
+            "from the ``max_tokens`` budget as it needs, the API default on "
+            "models that think by default. ``between_tools`` is the Sonnet 5.5 "
+            "value itself. Omitted leaves the field off the wire entirely; a "
+            "backend without ``supports_thinking`` ignores the value with a "
+            "logged warning (as unsupported ``max_tokens`` is). The checkpoint "
             "key covers it, so two calls that differ only here get two "
             "answers.",
+        },
+        "effort": {
+            "type": "string",
+            "enum": list(claude_models.EFFORT_LEVELS),
+            "description": "How much work the model puts into the response, "
+            "sent as output_config.effort. Omitted leaves it off the wire (the "
+            "model's default level applies). A level the model does not take, "
+            "and a backend without ``supports_effort``, are refused or ignored "
+            "with a logged warning. The checkpoint key covers it.",
         },
         **ATTRIBUTION_PROPERTIES,
     },
@@ -301,6 +316,7 @@ def llm_complete(payload: dict) -> dict:
         schema=payload.get("schema"),
         idempotency_key=payload.get("idempotency_key"),
         thinking=payload.get("thinking"),
+        effort=payload.get("effort"),
         user_content_blocks=payload.get("user_content_blocks"),
         **_identity_kwargs(payload),
     )

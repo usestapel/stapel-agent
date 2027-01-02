@@ -92,6 +92,26 @@ the request beats `STT_LANGUAGE_ROUTES[lang]`, which beats
 transient failures (429/5xx/timeouts); bad audio or auth errors never
 retry on another provider.
 
+## Per-call controls (0.45.0)
+
+`llm.complete` takes three controls a host can set per call:
+
+- `effort`: `low`, `medium`, `high`, `xhigh` or `max`, sent as
+  `output_config.effort`. A level the model does not take is refused before
+  the network call, and the refusal names the model.
+- `thinking`: `disabled`, `adaptive` or `between_tools`. `disabled` is sent as
+  the value that model takes to turn thinking off: `between_tools` on
+  `claude-sonnet-5-5`, `disabled` on the models that allow it. A model that
+  cannot turn thinking off (for example `claude-fable-5-2`) is refused before
+  the call.
+- `model`: a size, or an exact Claude model id from `claude_models.py`, the
+  table of each model's limits and accepted values.
+
+A `max_tokens` above 21,333 streams the request and collects the final
+message, because the SDK refuses a non-streaming request that large. A
+declined request (`stop_reason: "refusal"`) returns the failure reason
+`refusal`.
+
 ## Settings — `STAPEL_AGENT`
 
 | Key | Default | Meaning |
