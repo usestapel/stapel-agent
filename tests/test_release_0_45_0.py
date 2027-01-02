@@ -7,9 +7,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_pyproject_version_is_0_45_0():
+def test_pyproject_version_is_not_older_than_0_45_0():
+    # A floor, not an equality: 0.46.0 moved the version on, and this file
+    # keeps pinning what 0.45.0 shipped.
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert data["project"]["version"] == "0.45.0"
+    version = tuple(int(part) for part in data["project"]["version"].split("."))
+    assert version >= (0, 45, 0)
 
 
 def test_changelog_has_a_0_45_0_entry_dated_2027_01_02():

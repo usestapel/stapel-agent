@@ -88,7 +88,8 @@ never collide with the text-keyed prompt cache.
 
 Transcription routes through an STT provider chain — explicit `provider` in
 the request beats `STT_LANGUAGE_ROUTES[lang]`, which beats
-`DEFAULT_STT_PROVIDER` + `STT_FALLBACK_CHAIN` — and falls back only on
+`DEFAULT_STT_PROVIDER` + `STT_FALLBACK_CHAIN` — a pinned provider walks only
+its own `STT_EXPLICIT_FALLBACKS` list, if the host set one (0.46.0) — and falls back only on
 transient failures (429/5xx/timeouts); bad audio or auth errors never
 retry on another provider.
 
@@ -133,6 +134,7 @@ declined request (`stop_reason: "refusal"`) returns the failure reason
 | `DEFAULT_STT_PROVIDER` | `"whisper-http"` | STT provider used when a request pins none and no language route matches |
 | `STT_FALLBACK_CHAIN` | `[]` | STT providers tried in order after the default — on transient failure only |
 | `STT_LANGUAGE_ROUTES` | `{}` | `{"ru": ["gigaam", "whisper-http"], ...}` language matrix (beats the default chain) |
+| `STT_EXPLICIT_FALLBACKS` | `{}` | `{"gigaam": ["elevenlabs"], ...}` fallbacks for a provider a request pins (0.46.0); a pin not listed stays single-name |
 | `STT_LANGUAGE_ALIASES` | `{}` | Extra language codes mapped onto canonical ones (`{"cmn": "zh"}`). ISO 639-1 and its 639-2 aliases are built in; anything else is REFUSED unless listed here |
 | `STT_QUOTA_WATCHDOG` | `{"ENABLED": True, "WARN_RATIO": 0.10, "CRITICAL_RATIO": 0.02}` | Provider-balance sweep + the alert on a live quota refusal. One switch covers both |
 | `STT_QA` | `{"MAX_GAP_SECONDS": 5.0}` | Silence between consecutive transcript segments that flags `qa.gap`; `0` disables |

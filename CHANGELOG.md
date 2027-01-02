@@ -3,6 +3,31 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.46.0] — 2027-01-02
+
+- **A fallback chain for an explicitly pinned STT provider.** A host can now
+  list fallbacks for a provider that a request pins with `provider`:
+  `STAPEL_AGENT["STT_EXPLICIT_FALLBACKS"] = {"gigaam": ["elevenlabs",
+  "assemblyai_u3pro"]}`. A request pinned to `gigaam` is tried as `gigaam`,
+  then `elevenlabs`, then `assemblyai_u3pro`, through the walk every routed
+  call already has: fallback only on a retryable failure, `provider_used`
+  names the provider that answered, `fallback_used` is true when it was not
+  the first, and the ledger row's `metadata.attempts` and the reply's
+  `provider_attempts` record each try. A provider the host did not list keeps
+  its single-name chain. With the setting absent or empty every call is
+  answered byte for byte as in 0.45.0 (pinned by tests). `STT_FALLBACK_CHAIN`
+  never applies to a pin. The setting is read from settings only (`NO_ENV`).
+  A malformed setting never raises: one read, shared by the router and the
+  catalogue, reads a setting that is not a dict as empty and gives a value
+  that is not a list no fallbacks, while startup (`W004`) names each bad part.
+- **Checks.** `stapel_agent.W004` also names an unknown provider used as a key
+  or a value of `STT_EXPLICIT_FALLBACKS`, a value that is not a list, and an
+  entry or key that is not text.
+- **`llm.stt_catalog`** echoes `explicit_fallbacks` when the host set them.
+  Unset, the payload is unchanged.
+- **Docs.** CONFIG.MD lists `STT_FALLBACK_CHAIN` and `STT_LANGUAGE_ROUTES` as
+  settings-only: both are in `NO_ENV`, and the table said `env`.
+
 ## [0.45.0] — 2027-01-02
 
 - **`effort` on `llm.complete`.** A new optional field, `low` / `medium` /
