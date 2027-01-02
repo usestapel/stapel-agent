@@ -16,6 +16,7 @@ import logging
 
 from django.core.cache import cache
 
+from .. import claude_models
 from ..conf import agent_settings
 from .base import (
     LlmProvider,
@@ -39,6 +40,11 @@ FAMILY_FALLBACKS = {
 #: A failed lookup is remembered this long (seconds) so an unreachable or
 #: rate-limited endpoint is not asked again on every call.
 _FAILURE_TTL = 600
+#: The anthropic SDK refuses a non-streaming request whose ``max_tokens`` is
+#: over this (its 10-minute rule at 128K output tokens an hour; the docs'
+#: "Long requests" table, and the SDK source of 0.125.0 and 2.25.0). Above it
+#: the call streams and collects the final message (0.45.0).
+STREAMING_ABOVE_MAX_TOKENS = 21_333
 
 
 def _family(model: str) -> str | None:
@@ -89,14 +95,17 @@ class AnthropicProvider(LlmProvider):
     #: 0.44.0: ``user_content_blocks`` goes on the wire as the user turn's
     #: content array, ``cache_control`` and all (prompt caching).
     supports_content_blocks = True
+    #: 0.45.0: ``effort`` goes on the wire as ``output_config.effort``.
+    supports_effort = True
 
-    #: Accepted ``thinking`` values, mapped to the wire ``thinking.type``.
-    #: ``"disabled"`` turns the model's thinking off; ``"adaptive"`` lets
-    #: the model decide (what the Messages API does by default on models
-    #: that think by default). Thinking and the answer share ``max_tokens``,
-    #: so a caller that measured quality with thinking off must be able to
-    #: keep it off.
-    _THINKING_WIRE = {"disabled": "disabled", "adaptive": "adaptive"}
+    #: Accepted ``thinking`` values. What each one becomes on the wire depends
+    #: on the model (:func:`claude_models.wire_thinking`): ``"disabled"`` turns
+    #: thinking off where the model allows it (Sonnet 5.5 takes
+    #: ``"between_tools"`` instead), ``"adaptive"`` lets the model decide, and
+    #: ``"between_tools"`` is the Sonnet 5.5 value itself. Thinking and the
+    #: answer share ``max_tokens``, so a caller that measured quality with
+    #: thinking off must be able to keep it off.
+    _THINKING_VALUES = frozenset({"disabled", "adaptive", "between_tools"})
 
     @classmethod
     def configuration_error(cls) -> str | None:
@@ -124,9 +133,27 @@ class AnthropicProvider(LlmProvider):
         schema: dict | None = None,
         thinking: str | None = None,
         user_content_blocks: list | None = None,
+        effort: str | None = None,
     ) -> ProviderResult:
         # The request's own shape is checked before any credential or SDK:
         # a malformed request is refused the same way on every deployment.
+        # 0.45.0: the thinking and effort values, and the combinations the
+        # model table says the API answers 400, are refused here too, before
+        # any network call.
+        if thinking is not None and thinking not in self._THINKING_VALUES:
+            raise ProviderError(
+                f"thinking={thinking!r} is not one of 'disabled' / 'adaptive' / "
+                "'between_tools' — Anthropic accepts those three",
+                provider=self.name, reason="input",
+            )
+        if effort is not None and effort not in claude_models.EFFORT_LEVELS:
+            raise ProviderError(
+                f"effort={effort!r} is not one of "
+                + " / ".join(repr(level) for level in claude_models.EFFORT_LEVELS),
+                provider=self.name, reason="input",
+            )
+        max_out = int(max_tokens or agent_settings.MAX_TOKENS)
+        _refuse_before_network(model, thinking=thinking, effort=effort, max_tokens=max_out)
         blocks = None
         if user_content_blocks:
             if images:
@@ -159,7 +186,11 @@ class AnthropicProvider(LlmProvider):
             ) from exc
 
         client = anthropic.Anthropic(**_client_kwargs(api_key, auth_token))
+        requested = model
         model = resolve_model(client, model, agent_settings.ANTHROPIC_BASE_URL)
+        if model != requested:
+            # A family alias: the checks read the id it resolved to.
+            _refuse_before_network(model, thinking=thinking, effort=effort, max_tokens=max_out)
         if blocks is not None:
             # Prompt caching: the caller's blocks are the content array, so a
             # block's cache_control marks the end of a cacheable prefix
@@ -179,6 +210,7 @@ class AnthropicProvider(LlmProvider):
         }
         if system_prompt:
             kwargs["system"] = system_prompt
+        output_config: dict = {}
         if schema:
             # Constrained decoding: the model cannot emit anything the
             # schema forbids. `output_config.format` is the current
@@ -192,26 +224,31 @@ class AnthropicProvider(LlmProvider):
             # response is still validated against the caller's real model.
             from stapel_core.schema_strict import to_strict_subset
 
-            kwargs["output_config"] = {
-                "format": {"type": "json_schema", "schema": to_strict_subset(schema)}
+            output_config["format"] = {
+                "type": "json_schema", "schema": to_strict_subset(schema),
             }
+        if effort is not None:
+            # 0.45.0: ``output_config.effort``, beside ``format`` when both are
+            # sent. Omitted means the field is not on the wire at all.
+            output_config["effort"] = effort
+        if output_config:
+            kwargs["output_config"] = output_config
         if thinking is not None:
-            # The service only forwards this kwarg when the caller
-            # requested a value, so an unknown spelling is a caller bug:
-            # the service's own gate rejected every other unknown field,
-            # and silently falling back to the SDK default on "it looked
-            # like a typo" is the trap this field was added to avoid.
-            try:
-                wire = self._THINKING_WIRE[thinking]
-            except KeyError as exc:
-                raise ProviderError(
-                    f"thinking={thinking!r} is not one of 'disabled' / "
-                    "'adaptive' — Anthropic accepts those two",
-                    provider=self.name, reason="input",
-                ) from exc
-            kwargs["thinking"] = {"type": wire}
+            # The value this model takes to turn thinking off, or ``adaptive``
+            # (Sonnet 5.5: ``disabled`` is sent as ``between_tools``). Any
+            # combination the model cannot take was refused above.
+            kwargs["thinking"] = {
+                "type": claude_models.wire_thinking(model, thinking)
+            }
         try:
-            message = client.messages.create(**kwargs)
+            if int(kwargs["max_tokens"]) > STREAMING_ABOVE_MAX_TOKENS:
+                # 0.45.0: the SDK refuses this as a plain request. Stream it and
+                # collect the final message, which is the same Message object
+                # the plain request returns (text, usage and stop_reason).
+                with client.messages.stream(**kwargs) as stream:
+                    message = stream.get_final_message()
+            else:
+                message = client.messages.create(**kwargs)
         except Exception as exc:
             # The SDK's exceptions carry the HTTP status, which is the
             # whole input the taxonomy needs; an SDK that does not is
@@ -263,6 +300,16 @@ def _client_kwargs(api_key: str, auth_token: str) -> dict:
     if base_url:
         kwargs["base_url"] = base_url
     return kwargs
+
+
+def _refuse_before_network(model: str, *, thinking, effort, max_tokens) -> None:
+    """Raise the input failure for a combination the model table says the API
+    answers with 400 (0.45.0). Nothing has been sent when this raises."""
+    why = claude_models.refusal(
+        model, thinking=thinking, effort=effort, max_tokens=max_tokens
+    )
+    if why is not None:
+        raise ProviderError(why, provider="anthropic", reason="input")
 
 
 #: What a caller-made block may carry. Anything else (an image block, a

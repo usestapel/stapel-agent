@@ -13,7 +13,7 @@ import time
 
 from django.utils.module_loading import import_string
 
-from . import metering
+from . import claude_models, metering
 from .cache import CachePolicy
 from .conf import agent_settings
 from .failures import (
@@ -57,6 +57,16 @@ REASON_MODEL_SIZE_CEILING = "model_size_ceiling_exceeded"
 #: is wrong with the transport, the model is answering in a register the
 #: caller has declared unusable, and retrying the same call will not help.
 REASON_OUTPUT_REJECTED = "output_rejected"
+
+#: 0.45.0: the model declined the request (``stop_reason: "refusal"``). An
+#: input failure: another provider would decline the same content, so the
+#: provider chain ends, as it does for any refused request.
+REASON_REFUSAL = "refusal"
+STOP_REASON_REFUSAL = "refusal"
+
+#: The ledger's ``model_size`` column holds 16 characters. A call made with an
+#: exact Claude model id is logged under this name; the id itself is ``model``.
+EXACT_LOG_SIZE = "exact"
 
 
 class ModelSizeCeilingExceeded(Exception):
@@ -433,6 +443,27 @@ def _blocks_digest(blocks) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _size_of_model(model_id: str, models: dict) -> str:
+    """The size the host configured for *model_id*, or the largest size when
+    none does: an exact id the host did not map is held to the highest
+    ceiling (0.45.0, fail closed)."""
+    for size in MODEL_SIZES:
+        if models.get(size) == model_id:
+            return size
+    return MODEL_SIZES[-1]
+
+
+def _refusal(usage: dict) -> dict:
+    """The failure reply for a request the model declined (0.45.0)."""
+    return {
+        "status": "failure",
+        "reason": REASON_REFUSAL,
+        "failure_class": FAILURE_CLASS_INPUT,
+        "stop_reason": STOP_REASON_REFUSAL,
+        "usage": usage,
+    }
+
+
 def complete(
     prompt: str,
     model_size: str,
@@ -450,6 +481,7 @@ def complete(
     schema: dict | None = None,
     thinking: str | None = None,
     user_content_blocks: list | None = None,
+    effort: str | None = None,
 ) -> dict:
     """Raw completion: ``{"status": "ok", "result": <text>, "usage": ...}``
     or ``{"status": "failure", "reason": ...}``.
@@ -530,7 +562,13 @@ def complete(
             }
 
     models = agent_settings.MODELS or {}
-    if model_size not in models:
+    # 0.45.0: a size, or an exact Claude id from the model table. An exact id
+    # is held to the size the host configured for it (fail closed otherwise).
+    if model_size in models:
+        ceiling_size = model_size
+    elif claude_models.find(model_size) is not None:
+        ceiling_size = _size_of_model(model_size, models)
+    else:
         return {
             "status": "failure",
             "reason": f"Unknown model size '{model_size}'",
@@ -538,7 +576,7 @@ def complete(
         }
 
     try:
-        enforce_size_ceiling(model_size, user_id, workspace_id)
+        enforce_size_ceiling(ceiling_size, user_id, workspace_id)
     except ModelSizeCeilingExceeded as exc:
         logger.info("stapel-agent: %s", exc)
         return {
@@ -631,6 +669,7 @@ def complete(
             schema=schema,
             max_tokens=max_tokens,
             thinking=thinking,
+            effort=effort,
             user_content_blocks=blocks,
             user_id=user_id,
             workspace_id=workspace_id,
@@ -694,6 +733,7 @@ def _complete_once(
     attempts: list[dict],
     record_attempt,
     user_content_blocks=None,
+    effort=None,
 ) -> dict | None:
     """One provider's turn. A dict ends the chain; ``None`` walks on.
 
@@ -761,7 +801,10 @@ def _complete_once(
         )
         return None
 
-    model = backend.resolve_model(model_size, models[model_size])
+    # An exact id (0.45.0) is not a key of ``models``: it is the model itself.
+    model_id = models[model_size] if model_size in models else model_size
+    model = backend.resolve_model(model_size, model_id)
+    log_size = model_size if model_size in models else EXACT_LOG_SIZE
     # What the ledger row records as the prompt: the text itself, or the
     # blocks' texts for a block request (see _blocks_text).
     logged_prompt = _blocks_text(user_content_blocks) if user_content_blocks else prompt
@@ -829,6 +872,9 @@ def _complete_once(
                 # served from an earlier run — include it in the key so a
                 # reused idempotency_key over a changed value re-runs.
                 "thinking": thinking,
+                # 0.45.0: only when given, so a call without it keeps the key
+                # it had on 0.44.0.
+                **({"effort": effort} if effort is not None else {}),
                 "source": str(source),
                 # 0.44.0: a block request's whole user turn. Only present
                 # when blocks were sent, so the key of every prompt-string
@@ -860,11 +906,15 @@ def _complete_once(
             PromptLog.objects.create(
                 source=source,
                 model=model,
-                model_size=model_size,
+                model_size=log_size,
                 prompt=logged_prompt,
                 system_prompt=system_prompt,
                 response=stored.get("text"),
-                status=PromptStatus.SUCCESS,
+                status=(
+                    PromptStatus.ERROR
+                    if stored.get("stop_reason") == STOP_REASON_REFUSAL
+                    else PromptStatus.SUCCESS
+                ),
                 input_tokens=usage["input_tokens"],
                 output_tokens=usage["output_tokens"],
                 thinking_tokens=usage["thinking_tokens"],
@@ -879,6 +929,8 @@ def _complete_once(
                     "cached": True,
                 },
             )
+            if stored.get("stop_reason") == STOP_REASON_REFUSAL:
+                return _refusal(usage)
             return {
                 "status": "ok",
                 "result": stored.get("text"),
@@ -911,7 +963,7 @@ def _complete_once(
     log = PromptLog(
         source=source,
         model=model,
-        model_size=model_size,
+        model_size=log_size,
         prompt=logged_prompt,
         system_prompt=system_prompt,
         **_identity(user_id, workspace_id),
@@ -948,6 +1000,15 @@ def _complete_once(
                 "thinking budget — requested %r ignored (as unsupported "
                 "max_tokens is), the backend's own default stays",
                 provider_name, thinking,
+            )
+    if effort is not None:
+        if backend.supports_effort:
+            call_kwargs["effort"] = str(effort)
+        else:
+            logger.warning(
+                "stapel-agent: provider '%s' does not support an effort level — "
+                "requested %r ignored, the backend's own default stays",
+                provider_name, effort,
             )
 
     start = time.monotonic()
@@ -1041,7 +1102,11 @@ def _complete_once(
             workspace_id=workspace_id,
         )
 
-    log.status = PromptStatus.SUCCESS
+    # 0.45.0: a refusal is a provider answer with no content, not a success.
+    refused = result.stop_reason == STOP_REASON_REFUSAL
+    log.status = PromptStatus.ERROR if refused else PromptStatus.SUCCESS
+    if refused:
+        log.error_message = "refusal: the model declined this request (stop_reason 'refusal')"
     log.response = result.text
     log.input_tokens = result.input_tokens
     log.output_tokens = result.output_tokens
@@ -1078,6 +1143,9 @@ def _complete_once(
             model, provider_name, source,
         )
     log.save()
+    if refused:
+        # Not cached: the text cache stores answers only.
+        return _refusal(usage)
 
     # No-op for the default policy (the ledger row above IS its storage);
     # external-store policies (Redis, ...) hook in here. Never store
@@ -1132,6 +1200,7 @@ def complete_json(
     validate=None,
     max_revisions: int = 0,
     user_content_blocks: list | None = None,
+    effort: str | None = None,
 ) -> dict:
     """The ``llm.complete`` surface shared by the HTTP view and the comm
     function: prepend the JSON-API system prompt (unless the caller brings
@@ -1200,6 +1269,7 @@ def complete_json(
             idempotency_key=idempotency_key,
             thinking=thinking,
             user_content_blocks=attempt_blocks,
+            effort=effort,
         )
         if raw["status"] == "failure":
             return _drop_none(
@@ -3170,6 +3240,7 @@ __all__ = [
     "MODEL_SIZE_RANK",
     "ModelSizeCeilingExceeded",
     "REASON_MODEL_SIZE_CEILING",
+    "REASON_REFUSAL",
     "complete",
     "complete_json",
     "diarize",

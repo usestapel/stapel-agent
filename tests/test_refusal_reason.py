@@ -39,6 +39,23 @@ class TestRefusalIsItsOwnFailure:
         assert row.status == PromptStatus.ERROR
         assert row.input_tokens == 7
 
+    def test_a_checkpointed_refusal_is_served_as_the_same_refusal(self, fake_provider):
+        # The first call is paid and stored under its key; the retry is served
+        # from the checkpoint with no provider call, and still refuses.
+        self._refuse(fake_provider)
+        first = services.complete(
+            "p", "medium", source=PromptSource.OTHER,
+            idempotency_key="job-refusal", skip_cache=True,
+        )
+        second = services.complete(
+            "p", "medium", source=PromptSource.OTHER,
+            idempotency_key="job-refusal", skip_cache=True,
+        )
+        assert first["reason"] == second["reason"] == "refusal"
+        assert second["stop_reason"] == "refusal"
+        assert len(fake_provider.calls) == 1
+        assert PromptLog.objects.order_by("-id").first().status == PromptStatus.ERROR
+
     def test_a_normal_answer_is_unchanged(self, fake_provider):
         fake_provider.result = ProviderResult(text='{"answer": 1}', stop_reason="end_turn")
         out = services.complete_json("p", "medium")

@@ -35,6 +35,7 @@ def effort_provider(settings):
     EffortFakeProvider.reset()
 
 
+@pytest.mark.django_db
 class TestEffortOnTheWire:
     """R1: ``output_config.effort``; omitted means not on the wire at all."""
 

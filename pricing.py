@@ -45,7 +45,8 @@ import re
 logger = logging.getLogger(__name__)
 
 # verified https://platform.claude.com/docs/en/about-claude/pricing.md
-# (the docs.claude.com URL now 302s there) fetched 21 Aug 2026
+# (the docs.claude.com URL now 302s there) fetched 21 Aug 2026; re-read
+# 2 Jan 2027: every Claude row below matches that page, four current rows added
 # {model_id: {"input": USD/MTok, "output": USD/MTok}}
 #
 # Base input/output, plus (0.44.0) prompt caching: see CACHE_WRITE_MULTIPLIER
@@ -71,7 +72,8 @@ PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
     "claude-sonnet-4-6": {"input": 3.0, "output": 15.0},
     "claude-sonnet-4-5": {"input": 3.0, "output": 15.0},
     "claude-haiku-4-5": {"input": 1.0, "output": 5.0},
-    # --- The 5.x generation (Anthropic pricing table as of 6 Oct 2026) -----
+    # --- The 5.x generation (pricing page, read 2 Jan 2027: the "Model
+    # --- pricing" table and its cache-hit footnotes 1-2) --------------------
     # Claude Haiku 5.5 bills by prompt size: $0.10/$0.50 up to 100K input
     # tokens, $0.50/$2.50 for the WHOLE request beyond. ``long_context`` is
     # applied per call by ``estimate_cost``; without it every long agent
@@ -80,10 +82,14 @@ PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
         "input": 0.1, "output": 0.5,
         "long_context": {"above": 100_000, "input": 0.5, "output": 2.5},
     },
-    # Cache hits on these four bill BELOW the standard 0.1x: 0.05x on Sonnet
-    # 5.5 / Opus 5.5, 0.025x on Fable 5.1 / Mythos 5.1 (footnotes 1-2 of the
-    # prompt-caching price table, fetched 31 Dec 2026). A flat 0.1x would
-    # state their reads at two and four times the invoice.
+    # Cache hits on these bill BELOW the standard 0.1x: 0.025x on Fable and
+    # Mythos 5.1 / 5.2 (footnote 1), 0.05x on Sonnet and Opus 5.5 / 5.6
+    # (footnote 2). A flat 0.1x would state their reads at two and four times
+    # the invoice.
+    "claude-fable-5-2": {"input": 8.0, "output": 40.0, "cache_read_multiplier": 0.025},
+    "claude-mythos-5-2": {"input": 8.0, "output": 40.0, "cache_read_multiplier": 0.025},
+    "claude-sonnet-5-6": {"input": 2.0, "output": 10.0, "cache_read_multiplier": 0.05},
+    "claude-opus-5-6": {"input": 4.0, "output": 20.0, "cache_read_multiplier": 0.05},
     "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read_multiplier": 0.05},
     "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cache_read_multiplier": 0.05},
     "claude-fable-5-1": {"input": 10.0, "output": 50.0, "cache_read_multiplier": 0.025},
