@@ -3,6 +3,45 @@
 All notable changes to stapel-agent are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.45.0] — 2027-01-02
+
+- **`effort` on `llm.complete`.** A new optional field, `low` / `medium` /
+  `high` / `xhigh` / `max`, sent as `output_config.effort` beside
+  `output_config.format` when a schema is given. Omitted, it is not on the
+  wire: every payload 0.44.0 accepted keeps its exact body (a golden test
+  pins six of them). A level the model does not take (`xhigh` on Opus 4.6,
+  any level on Haiku 4.5) is refused before the network call, and the
+  refusal names the model. A backend without effort support ignores it with
+  a logged warning. The checkpoint key covers it when given.
+- **Thinking per model.** `thinking: "disabled"` now becomes the value each
+  model accepts: `between_tools` on Claude Sonnet 5.5 (which answers
+  `disabled` with a 400), `disabled` on the models that take it.
+  `between_tools` is accepted as an explicit value. Models that cannot turn
+  thinking off (Fable and Mythos 5.x, Opus 5.5 and 5.6, Sonnet 5.6), and the
+  combinations the docs answer with 400 (`between_tools` on any model but
+  Sonnet 5.5; thinking off at `xhigh` or `max` on Haiku 5.5 and Opus 5;
+  `adaptive` on Haiku 4.5 and Opus 4.5), are refused before the network call.
+- **Model table.** `claude_models.py` lists every Claude model `pricing.py`
+  prices and every current model of the models overview, with context
+  window, max output tokens, the thinking types, the effort levels and the
+  default effort. The facts were read from the vendor's pages on 2027-01-02;
+  the sources are in the module.
+- **Exact model ids.** `model` may also be an exact Claude id from that
+  table; the sizes work as before. The call records the id in the ledger's
+  `model` column (its `model_size` column reads `exact`). It falls under the
+  size ceiling as the size the host configured for that id, and as the
+  largest size when the host configured none.
+- **Long outputs stream.** A `max_tokens` above 21,333 goes through the SDK's
+  streaming call and collects the final message, with the same text, usage
+  and `stop_reason`. The SDK refuses such a request as a plain call, which
+  0.44.0 reported as a retryable error.
+- **`stop_reason: "refusal"` is its own failure.** A declined request returns
+  `reason: "refusal"` (an input failure: the provider chain stops) and its
+  ledger row is an error. 0.44.0 reported it as "Failed to parse JSON" from
+  `complete_json`, or as a success from `complete`.
+- **Prices checked against the pricing page (read 2027-01-02).** Every Claude
+  row matches; Fable 5.2, Mythos 5.2, Opus 5.6 and Sonnet 5.6 are added.
+
 ## [0.44.0] — 2026-12-31
 
 - **Prompt caching through `llm.complete`: `user_content_blocks`.** The

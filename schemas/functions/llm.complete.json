@@ -60,9 +60,31 @@
         "small",
         "medium",
         "large",
-        "xlarge"
+        "xlarge",
+        "claude-fable-5-2",
+        "claude-mythos-5-2",
+        "claude-fable-5-1",
+        "claude-mythos-5-1",
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-opus-5-6",
+        "claude-opus-5-5",
+        "claude-opus-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-opus-4-5-20251101",
+        "claude-opus-4-5",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5",
+        "claude-sonnet-4-6",
+        "claude-sonnet-4-5",
+        "claude-haiku-5-5",
+        "claude-haiku-4-5-20251001",
+        "claude-haiku-4-5"
       ],
-      "description": "Model size, mapped via STAPEL_AGENT['MODELS']."
+      "description": "A model size, mapped via STAPEL_AGENT['MODELS'], or an exact Claude model id from the model table (0.45.0). An exact id is held to the size the host configured for it, or to the largest size when none does."
     },
     "system_prompt": {
       "type": "string",
@@ -127,9 +149,21 @@
       "type": "string",
       "enum": [
         "disabled",
-        "adaptive"
+        "adaptive",
+        "between_tools"
       ],
-      "description": "Steer a reasoning model's hidden thinking budget. ``disabled`` pins it off (the model answers inside ``max_tokens`` with no thinking); ``adaptive`` lets the model draw from the ``max_tokens`` budget as it needs — the API default on models that think by default. Omitted leaves the field off the wire entirely; a backend without ``supports_thinking`` ignores the value with a logged warning (as unsupported ``max_tokens`` is). The checkpoint key covers it, so two calls that differ only here get two answers."
+      "description": "Steer a reasoning model's hidden thinking budget. ``disabled`` turns thinking off (the model answers inside ``max_tokens`` with no thinking) and is sent as the value that model accepts: ``between_tools`` on Claude Sonnet 5.5, which takes it at effort ``high`` or lower. A model that cannot turn thinking off is refused before the call. ``adaptive`` lets the model draw from the ``max_tokens`` budget as it needs, the API default on models that think by default. ``between_tools`` is the Sonnet 5.5 value itself. Omitted leaves the field off the wire entirely; a backend without ``supports_thinking`` ignores the value with a logged warning (as unsupported ``max_tokens`` is). The checkpoint key covers it, so two calls that differ only here get two answers."
+    },
+    "effort": {
+      "type": "string",
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "description": "How much work the model puts into the response, sent as output_config.effort. Omitted leaves it off the wire (the model's default level applies). A level the model does not take, and a backend without ``supports_effort``, are refused or ignored with a logged warning. The checkpoint key covers it."
     },
     "user_id": {
       "type": "string",
