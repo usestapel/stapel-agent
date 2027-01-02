@@ -1,0 +1,8 @@
+{
+  "small_plain": "{\"model\": \"claude-haiku-4-5-20251001\", \"max_tokens\": 4096, \"messages\": [{\"role\": \"user\", \"content\": \"hello\"}]}",
+  "medium_system_and_cap": "{\"model\": \"claude-sonnet-5\", \"max_tokens\": 6000, \"messages\": [{\"role\": \"user\", \"content\": \"hello\"}], \"system\": \"be brief\"}",
+  "large_schema_thinking_disabled": "{\"model\": \"claude-opus-4-8\", \"max_tokens\": 6000, \"messages\": [{\"role\": \"user\", \"content\": \"json please\"}], \"output_config\": {\"format\": {\"type\": \"json_schema\", \"schema\": {\"type\": \"object\", \"properties\": {\"answer\": {\"type\": \"string\"}}, \"required\": [\"answer\"], \"additionalProperties\": false}}}, \"thinking\": {\"type\": \"disabled\"}}",
+  "xlarge_thinking_adaptive": "{\"model\": \"claude-fable-5\", \"max_tokens\": 16000, \"messages\": [{\"role\": \"user\", \"content\": \"think\"}], \"thinking\": {\"type\": \"adaptive\"}}",
+  "medium_content_blocks": "{\"model\": \"claude-sonnet-5\", \"max_tokens\": 4096, \"messages\": [{\"role\": \"user\", \"content\": [{\"type\": \"text\", \"text\": \"shared transcript\", \"cache_control\": {\"type\": \"ephemeral\", \"ttl\": \"1h\"}}, {\"type\": \"text\", \"text\": \"question?\"}]}]}",
+  "medium_image_url": "{\"model\": \"claude-sonnet-5\", \"max_tokens\": 4096, \"messages\": [{\"role\": \"user\", \"content\": [{\"type\": \"image\", \"source\": {\"type\": \"url\", \"url\": \"https://example.test/cat.png\"}}, {\"type\": \"text\", \"text\": \"what is this\"}]}]}"
+}
