@@ -43,8 +43,9 @@ consuming project.
 |-----|--------|---------|----------|---------|
 | STT_PROVIDERS | env | overlay merged OVER built-in STT providers. | no | {} |
 | DEFAULT_STT_PROVIDER | env | STT provider when a request names none. | no | whisper-http |
-| STT_FALLBACK_CHAIN | env | providers tried in order after the default on retryable failure. | no | [] |
-| STT_LANGUAGE_ROUTES | env | {iso-639-1: [provider names]} language routing matrix. | no | {} |
+| STT_FALLBACK_CHAIN | settings | providers tried in order after the default on retryable failure. | no | [] |
+| STT_LANGUAGE_ROUTES | settings | {iso-639-1: [provider names]} language routing matrix. | no | {} |
+| STT_EXPLICIT_FALLBACKS | settings | {pinned provider: [fallback names]} (0.46.0). A request that pins `provider` and is listed here is tried as `[pinned] + its fallbacks`, with the same walk and record as a routed call (fallback on a retryable failure only; `provider_used`, `fallback_used`, `metadata.attempts`). A pinned provider not listed stays single-name, and `STT_FALLBACK_CHAIN` never applies to a pin. A malformed value degrades to the single-name pin and never raises; W004 names it at startup. | no | {} |
 | STT_LANGUAGE_ALIASES | settings | extra language codes this deployment's clients/providers use, mapped onto canonical ones ({"cmn": "zh"}); ISO 639-1 and its 639-2 aliases are built in, anything else is refused unless listed here. | no | {} |
 | STT_QUOTA_WATCHDOG | settings | {ENABLED, WARN_RATIO, CRITICAL_RATIO} — the scheduled provider-balance sweep and the alert raised on a live quota refusal. | no | {"ENABLED": True, "WARN_RATIO": 0.10, "CRITICAL_RATIO": 0.02} |
 | STT_QA | settings | {MAX_GAP_SECONDS, EMPTY_TRANSCRIPT_MIN_MS} — MAX_GAP_SECONDS: silence between consecutive transcript segments that flags `qa.gap`; 0 disables. EMPTY_TRANSCRIPT_MIN_MS: submitted audio at least this long that comes back with no words and no utterances is a provider failure (`reason: empty`) — metered, not checkpointed, fallback chain walked; 0 disables. | no | {"MAX_GAP_SECONDS": 5.0, "EMPTY_TRANSCRIPT_MIN_MS": 5000} |

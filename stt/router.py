@@ -9,7 +9,10 @@ Precedence:
 
 1. explicit ``provider`` in the request → single-name chain, NO fallback
    (when QA pins a provider, masking its failures via fallback would
-   defeat the purpose — ported intent);
+   defeat the purpose — ported intent) — UNLESS the host lists fallbacks
+   for that provider in ``STT_EXPLICIT_FALLBACKS`` (0.46.0): then
+   ``[provider] + those fallbacks``, and nothing else about the walk
+   changes;
 2. ``STT_LANGUAGE_ROUTES[lang]`` (language matrix, e.g.
    ``{"ru": ["gigaam", "whisper-http"]}``);
 3. ``[DEFAULT_STT_PROVIDER] + STT_FALLBACK_CHAIN``.
@@ -37,7 +40,10 @@ def select_chain(
     is matched by ``en``.
     """
     if provider:
-        return [provider]
+        # 0.46.0: a host may list fallbacks for one explicit provider. A name
+        # it does not list gets [provider] alone, as in every earlier release.
+        fallbacks = explicit_fallbacks().get(provider, [])
+        return _dedupe([provider, *fallbacks])
 
     try:
         lang = canonical_language(language)
@@ -57,13 +63,44 @@ def select_chain(
             agent_settings.STT_FALLBACK_CHAIN or []
         )
 
+    return _dedupe(chain)
+
+
+def _dedupe(names) -> list[str]:
+    """Drop falsy names and repeats, keeping the first occurrence in order."""
     seen: set[str] = set()
     ordered: list[str] = []
-    for name in chain:
+    for name in names:
         if name and name not in seen:
             seen.add(name)
             ordered.append(name)
     return ordered
+
+
+def explicit_fallbacks() -> dict[str, list[str]]:
+    """The usable part of ``STT_EXPLICIT_FALLBACKS``, read the way the router reads it.
+
+    One read for the router and for ``services.stt_catalog``, so the catalogue
+    shows what a pinned call walks. A misconfigured setting degrades instead of
+    raising on every call: ``checks.py`` names the problem at startup (W004),
+    and here the bad part contributes nothing. A setting that is not a dict is
+    read as empty. A key that is not a non-empty string and a value that is not
+    a list or tuple are dropped; so are entries that are not non-empty strings,
+    and a key left with no names. Every name returned is text.
+    """
+    raw = agent_settings.STT_EXPLICIT_FALLBACKS or {}
+    if not isinstance(raw, dict):
+        return {}
+    usable: dict[str, list[str]] = {}
+    for pinned, chain in raw.items():
+        if not isinstance(pinned, str) or not pinned:
+            continue
+        if not isinstance(chain, (list, tuple)):
+            continue
+        names = [name for name in chain if isinstance(name, str) and name]
+        if names:
+            usable[pinned] = names
+    return usable
 
 
 def _canonical_routes(routes: dict) -> dict:

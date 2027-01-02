@@ -195,7 +195,9 @@ def check_stt_providers(app_configs, **kwargs):
       imported or is not an ``SttProvider`` subclass;
     - ``stapel_agent.W004`` — ``DEFAULT_STT_PROVIDER`` /
       ``STT_FALLBACK_CHAIN`` / ``STT_LANGUAGE_ROUTES`` reference a name
-      missing from the effective registry.
+      missing from the effective registry, or ``STT_EXPLICIT_FALLBACKS``
+      (0.46.0) names an unknown provider as a key or a value, or is not a
+      dict of lists.
     """
     from .conf import agent_settings
     from .stt import registered_stt_providers
@@ -249,6 +251,60 @@ def check_stt_providers(app_configs, **kwargs):
     _unknown("STAPEL_AGENT['STT_FALLBACK_CHAIN']", agent_settings.STT_FALLBACK_CHAIN or [])
     for lang, route in (agent_settings.STT_LANGUAGE_ROUTES or {}).items():
         _unknown(f"STAPEL_AGENT['STT_LANGUAGE_ROUTES'][{lang!r}]", route or [])
+
+    explicit = agent_settings.STT_EXPLICIT_FALLBACKS or {}
+    if not isinstance(explicit, dict):
+        issues.append(
+            checks.Warning(
+                "STAPEL_AGENT['STT_EXPLICIT_FALLBACKS'] must be a dict "
+                "{provider name: [fallback names]}, not "
+                f"{type(explicit).__name__}.",
+                hint="Write it as {'gigaam': ['elevenlabs']}.",
+                id="stapel_agent.W004",
+            )
+        )
+        explicit = {}
+    for pinned, fallbacks in explicit.items():
+        where = f"STAPEL_AGENT['STT_EXPLICIT_FALLBACKS'][{pinned!r}]"
+        if not isinstance(pinned, str) or not pinned:
+            issues.append(
+                checks.Warning(
+                    f"STAPEL_AGENT['STT_EXPLICIT_FALLBACKS'] key {pinned!r} is "
+                    "not a provider name; the entry is ignored.",
+                    hint="Key the dict by the provider's registered name.",
+                    id="stapel_agent.W004",
+                )
+            )
+            continue
+        _unknown("STAPEL_AGENT['STT_EXPLICIT_FALLBACKS'] key", [pinned])
+        if fallbacks is None:
+            continue
+        # A string would be walked character by character, so a value that is
+        # not a list gets no fallbacks at all (the router drops it too).
+        if not isinstance(fallbacks, (list, tuple)):
+            issues.append(
+                checks.Warning(
+                    f"{where} must be a list of STT provider names, not "
+                    f"{type(fallbacks).__name__}; the pin gets no fallbacks.",
+                    hint="Write it as a list, e.g. ['elevenlabs'].",
+                    id="stapel_agent.W004",
+                )
+            )
+            continue
+        # Names are checked one by one: an entry that is not text is reported
+        # here, never handed to _unknown (a dict entry would raise TypeError).
+        for name in fallbacks:
+            if isinstance(name, str):
+                _unknown(where, [name])
+            elif name is not None:
+                issues.append(
+                    checks.Warning(
+                        f"{where} holds {name!r}, which is not a provider name; "
+                        "that entry is ignored.",
+                        hint="List provider names as text, e.g. 'elevenlabs'.",
+                        id="stapel_agent.W004",
+                    )
+                )
     return issues
 
 

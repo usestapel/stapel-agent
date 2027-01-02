@@ -61,6 +61,7 @@ same name → environment variable → default. All keys are read **lazily at ca
 | `DEFAULT_STT_PROVIDER` | `"whisper-http"` | STT provider used when the request pins none and no language route matches. |
 | `STT_FALLBACK_CHAIN` | `[]` | Provider names tried in order after the default — on **retryable** failure only (which now includes a provider's quota/billing/auth refusal; only bad media is fatal). |
 | `STT_LANGUAGE_ROUTES` | `{}` | `{iso-639-1: [provider names]}` language matrix; beats the default chain, loses to an explicit `provider` in the request. Keys are CANONICALISED before the lookup (0.25.0), so `{"ru": ...}` fires for `ru`/`rus`/`RUS`, and a region is a key of its own (`{"pt-BR": ..., "pt": ...}`). |
+| `STT_EXPLICIT_FALLBACKS` | `{}` | `{pinned provider: [fallback names]}` (0.46.0). A request that pins `provider` and is listed here is tried as `[pinned] + its fallbacks`: the same walk and record as a routed call (fallback on a **retryable** failure only; `provider_used`, `fallback_used`, `metadata.attempts`). A pinned provider not listed stays single-name, and `STT_FALLBACK_CHAIN` never applies to a pin. `NO_ENV`: it chooses which adapter serves a pinned call. |
 | `STT_LANGUAGE_ALIASES` | `{}` | Extra language codes this deployment's clients or providers use, mapped onto canonical ones (`{"cmn": "zh", "yue": "zh-HK"}`). ISO 639-1 and both ISO 639-2 sets are built in; anything else is **refused** (`UnknownLanguageError`, `reason="language"`) unless it is listed here. `NO_ENV`: an alias picks which adapter a call reaches. |
 | `STT_QUOTA_WATCHDOG` | `{"ENABLED": True, "WARN_RATIO": 0.10, "CRITICAL_RATIO": 0.02}` | The provider-balance watchdog (`stt/quota.py`). `ENABLED` gates **both** the scheduled sweep and the alert raised on a live `reason: quota` refusal. Ratios are of the allowance still unspent. `NO_ENV`. |
 | `STT_QA` | `{"MAX_GAP_SECONDS": 5.0}` | Transcript QA (`stt/qa.py`). Silence between two consecutive segments longer than this flags `qa.gap` and clears `qa.passed`; `0` disables the check. `NO_ENV`. |
@@ -194,7 +195,7 @@ per name:
 
 **Routing** (`stt/router.py`, `select_chain()`): explicit `provider` in the
 request → single-name chain, **no fallback** (a pinned provider's failures must
-stay visible) → `STT_LANGUAGE_ROUTES[lang]` (the language CANONICALISED — `eng` → `en`,
+stay visible; since 0.46.0 unless `STT_EXPLICIT_FALLBACKS` lists fallbacks for that provider, then `[provider] + those`) → `STT_LANGUAGE_ROUTES[lang]` (the language CANONICALISED — `eng` → `en`,
 `pt_br` → `pt-BR` — and tried most-specific first, so `pt-BR` beats `pt`)
 → `[DEFAULT_STT_PROVIDER] + STT_FALLBACK_CHAIN`. The service walks the chain on
 `RetryableTranscriptionError`, and **`stt/failures.py` is the single place that
@@ -347,7 +348,8 @@ register_stt_provider("gigaam", GigaAmProvider)
 
 Misconfiguration is caught at startup by `stapel_agent.W003` (unimportable /
 non-`SttProvider` `STT_PROVIDERS` entry) and `W004` (`DEFAULT_STT_PROVIDER`,
-`STT_FALLBACK_CHAIN` or `STT_LANGUAGE_ROUTES` referencing a name missing from
+`STT_FALLBACK_CHAIN`, `STT_LANGUAGE_ROUTES` or `STT_EXPLICIT_FALLBACKS` (0.46.0: a
+key or value that is not a registered name, or a value that is not a list) referencing a name missing from
 the effective registry). All STT checks are warnings — STT is an optional
 surface and a broken entry degrades to `status: "failure"` per request.
 
